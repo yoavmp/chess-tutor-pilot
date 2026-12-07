@@ -418,6 +418,24 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const hasProgress =
       content.state.history.length > 1 || content.state.illegal_attempts > 0 || content.state.reached;
 
+    // Built before the pager (not after, as in the upstream Flask app's
+    // original ordering): when `hasProgress` is true, `buildPager`'s own
+    // `setSpeak()` call below renders synchronously at the last card and
+    // fires `onLastReached` immediately -- a `const drillInstance`
+    // declared further down would still be in its temporal dead zone at
+    // that point and throw. Harmless-looking reorder, no behavior change
+    // otherwise: nothing here reads the pager or anything built after it.
+    const drillInstance = window.ChessTutorBoard.initDrill(built.boardDiv, {
+      fixture: step,
+      initialState: content.state,
+      messageEl: built.messageEl,
+      moveUrl: "/session/" + num + "/lesson/drill/move",
+      moveExtra: function () {
+        return { attempt_id: attemptId };
+      },
+    });
+    if (!hasProgress) drillInstance.lock();
+
     const pager = buildPager(content.cardsHe, {
       startAtLast: hasProgress,
       onLastReached: function () {
@@ -481,17 +499,6 @@ import { postLesson as localPostLesson } from "./local_api.js";
     actions.appendChild(resetBtn);
     actions.appendChild(continueBtn);
     built.panel.appendChild(actions);
-
-    const drillInstance = window.ChessTutorBoard.initDrill(built.boardDiv, {
-      fixture: step,
-      initialState: content.state,
-      messageEl: built.messageEl,
-      moveUrl: "/session/" + num + "/lesson/drill/move",
-      moveExtra: function () {
-        return { attempt_id: attemptId };
-      },
-    });
-    if (!hasProgress) drillInstance.lock();
     let suppressMoveCue = false;
     drillInstance.onAction(function (action) {
       if (action.type === "legal_move") {
