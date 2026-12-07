@@ -1,0 +1,228 @@
+:root {
+  color-scheme: light;
+  --bg: #f4f1ea;
+  --ink: #2a2a28;
+  --accent: #3b3a36;
+  --accent-contrast: #ffffff;
+  --card-bg: #ffffff;
+  --border: #d8d3c6;
+  --error: #9a2d2d;
+  --focus: #1b5fa8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+/* WP6 A1: the real curriculum's own page uses nearly the full viewport
+   height (a compact header, no large centered card) so the board and
+   its panel are usable together without page scrolling on a desktop
+   lab laptop. Narrowed back to the normal centered-card page at
+   portrait widths (see board.css's own media query for the layout
+   itself stacking there). */
+.page.lesson-page {
+  height: 100vh;
+  align-items: stretch;
+  justify-content: stretch;
+  padding: 10px 16px;
+}
+
+.page.lesson-page > .lesson-shell {
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 32px 28px;
+  max-width: 440px;
+  width: 100%;
+  text-align: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.bishop {
+  width: 90px;
+  height: 120px;
+  margin: 0 auto 16px;
+  display: block;
+}
+
+.bishop-small {
+  width: 56px;
+  height: 74px;
+}
+
+h1 {
+  font-size: 1.5rem;
+  margin: 0 0 12px;
+}
+
+.guide-line {
+  margin: 0 0 24px;
+  color: #4a4944;
+}
+
+.primary-button {
+  display: inline-block;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border: none;
+  border-radius: 10px;
+  padding: 14px 28px;
+  font-size: 1.1rem;
+  text-decoration: none;
+  cursor: pointer;
+  width: 100%;
+}
+
+/* WP5: this class's own `display: inline-block` is an author rule, so
+   it beats the UA stylesheet's `[hidden] { display: none }` regardless
+   of specificity (author always outranks UA) -- the same class of bug
+   already documented and fixed for `.modal-backdrop` in WP3
+   (board.css). Without this, setting `.hidden = true` on a
+   `.primary-button` (the pilot/curriculum "continue" control before
+   its step's condition is met) silently leaves it visible and
+   clickable. */
+.primary-button[hidden] {
+  display: none;
+}
+
+.primary-button:hover {
+  background: #26251f;
+}
+
+.session-list {
+  list-style: none;
+  margin: 24px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.session-choice {
+  display: block;
+  background: var(--card-bg);
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  font-size: 1.15rem;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.session-choice:hover {
+  border-color: var(--accent);
+}
+
+.selected-session {
+  font-weight: 600;
+  font-size: 1.1rem;
+  margin: 0 0 20px;
+}
+
+form {
+  text-align: right;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.field-instruction {
+  margin: 0 0 12px;
+  font-size: 0.95rem;
+  color: #4a4944;
+}
+
+input[type="text"] {
+  width: 100%;
+  font-size: 1.4rem;
+  padding: 12px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  direction: ltr;
+  text-align: center;
+  margin-bottom: 16px;
+}
+
+.error {
+  color: var(--error);
+  margin: -8px 0 16px;
+  font-size: 0.95rem;
+}
+
+.back-link {
+  display: inline-block;
+  margin-top: 20px;
+  color: var(--focus);
+  text-decoration: underline;
+}
+
+.participant-line {
+  font-size: 1.2rem;
+  margin: 0 0 20px;
+}
+
+.participant-id {
+  font-weight: 700;
+}
+
+.placeholder-message {
+  color: #4a4944;
+  margin-bottom: 8px;
+}
+
+.denied h1 {
+  color: var(--error);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+.session-choice:focus-visible,
+.primary-button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  html, body {
+    font-size: 17px;
+  }
+
+  .card {
+    padding: 24px 18px;
+    border-radius: 12px;
+  }
+
+  .primary-button {
+    padding: 16px 24px;
+  }
+
+  .session-choice {
+    padding: 18px;
+  }
+}

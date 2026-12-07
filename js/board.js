@@ -1,0 +1,728 @@
+/* Chess and drill board rendering, selection, keyboard navigation and
+   the observable action interface for WP4 (see docs/work-packages/
+   WP03-report.md, section "Handoff to research instrumentation").
+
+   Both modes always ask the server (chess_engine.py / drill_engine.py,
+   via /preview/api/...) what is legal before highlighting or applying
+   anything -- there is no second, client-side chess-rules
+   implementation that could ever disagree with it.
+*/
+import { postJson as localPostJson } from "./local_api.js";
+
+window.ChessTutorBoard = (function () {
+  "use strict";
+
+  const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  // Staunton-style piece artwork (cburnett, by Colin M.L. Burnett,
+  // GPLv2+ -- see THIRD_PARTY_NOTICES.md), bundled locally under
+  // img/pieces/. Every piece shares the same 45x45 coordinate system,
+  // so a single element size keeps the artist's own relative
+  // proportions (king/queen taller, pawn smaller) intact automatically.
+  // Resolved relative to this module's own URL (not root-absolute) so
+  // the pilot still works when published under a GitHub Pages subpath
+  // (e.g. yoavmp.github.io/chess-tutor-pilot/), not just at a site root.
+  const PIECE_IMAGE_BASE = new URL("../img/pieces/", import.meta.url).href;
+  function pieceImageUrl(color, type) {
+    return PIECE_IMAGE_BASE + (color === "white" ? "w" : "b") + type + ".svg";
+  }
+  const PIECE_LABEL_HE = { K: "מלך", Q: "מלכה", R: "צריח", B: "רץ", N: "פרש", P: "רגלי" };
+  const COLOR_LABEL_HE = { white: "לבן", black: "שחור" };
+  const PROMOTION_CHOICES = [
+    ["q", "מלכה", "Q"],
+    ["r", "צריח", "R"],
+    ["b", "רץ", "B"],
+    ["n", "פרש", "N"],
+  ];
+
+  const actionLog = [];
+  let nextInstanceId = 1;
+
+  function emit(instance, action) {
+    const entry = Object.assign({ instanceId: instance.id, mode: instance.mode, t: Date.now() }, action);
+    actionLog.push(entry);
+    instance.listeners.forEach(function (cb) {
+      cb(entry);
+    });
+  }
+
+  // Delegates to local_api.js: this static pilot has no server, so
+  // every "request" is a local function call against curriculum_runner.js
+  // state (see js/local_api.js's own header comment).
+  const postJson = localPostJson;
+
+  function parseFenBoard(fen) {
+    const placement = fen.split(" ")[0];
+    const rows = placement.split("/");
+    const board = {};
+    rows.forEach(function (row, rowIndex) {
+      const rank = 8 - rowIndex;
+      let file = 0;
+      for (const ch of row) {
+        if (/\d/.test(ch)) {
+          file += parseInt(ch, 10);
+          continue;
+        }
+        const color = ch === ch.toUpperCase() ? "white" : "black";
+        board[FILES[file] + rank] = { color: color, type: ch.toUpperCase() };
+        file += 1;
+      }
+    });
+    return board;
+  }
+
+  function sideToMove(fen) {
+    return fen.split(" ")[1] === "w" ? "white" : "black";
+  }
+
+  function isDarkSquare(fileIdx, rank) {
+    return (fileIdx + rank - 1) % 2 === 0;
+  }
+
+  function buildGrid(container, ariaLabel) {
+    container.innerHTML = "";
+    container.setAttribute("role", "grid");
+    container.setAttribute("aria-label", ariaLabel);
+    const squares = {};
+    for (let rank = 8; rank >= 1; rank--) {
+      for (let fi = 0; fi < 8; fi++) {
+        const square = FILES[fi] + rank;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "square " + (isDarkSquare(fi, rank) ? "square-dark" : "square-light");
+        btn.dataset.square = square;
+        btn.tabIndex = -1;
+        btn.setAttribute("role", "gridcell");
+        if (fi === 0) {
+          const rankLabel = document.createElement("span");
+          rankLabel.className = "coord-label coord-rank";
+          rankLabel.textContent = String(rank);
+          btn.appendChild(rankLabel);
+        }
+        if (rank === 1) {
+          const fileLabel = document.createElement("span");
+          fileLabel.className = "coord-label coord-file";
+          fileLabel.textContent = FILES[fi];
+          btn.appendChild(fileLabel);
+        }
+        container.appendChild(btn);
+        squares[square] = btn;
+      }
+    }
+    return squares;
+  }
+
+  function squareButton(squares, square) {
+    return squares[square] || null;
+  }
+
+  function setRovingFocus(squares, square) {
+    Object.values(squares).forEach(function (btn) {
+      btn.tabIndex = -1;
+    });
+    const target = squareButton(squares, square);
+    if (target) {
+      target.tabIndex = 0;
+    }
+  }
+
+  function clearCues(squares) {
+    Object.values(squares).forEach(function (btn) {
+      btn.classList.remove("is-selected");
+      btn.querySelectorAll(".cue").forEach(function (cue) {
+        cue.remove();
+      });
+    });
+  }
+
+  function addCue(btn, className) {
+    const cue = document.createElement("span");
+    cue.className = "cue " + className;
+    btn.appendChild(cue);
+  }
+
+  function addCheckmark(btn) {
+    const badge = document.createElement("span");
+    badge.className = "cue cue-checkmark";
+    badge.setAttribute("aria-hidden", "true");
+    badge.innerHTML =
+      '<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true">' +
+      '<path d="M4 12.5l4.5 4.5L20 5.5" fill="none" stroke="currentColor" stroke-width="3.5" ' +
+      'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    btn.appendChild(badge);
+  }
+
+  function renderPieces(squares, boardMap) {
+    Object.entries(squares).forEach(function ([square, btn]) {
+      let pieceEl = btn.querySelector(".piece-glyph");
+      if (pieceEl) pieceEl.remove();
+      const piece = boardMap[square];
+      if (!piece) return;
+      pieceEl = document.createElement("span");
+      pieceEl.className = "piece-glyph";
+      const img = document.createElement("img");
+      img.src = pieceImageUrl(piece.color, piece.type);
+      img.alt = "";
+      img.draggable = false;
+      img.setAttribute("aria-hidden", "true");
+      pieceEl.appendChild(img);
+      btn.appendChild(pieceEl);
+    });
+  }
+
+  function squareAriaLabel(square, boardMap) {
+    const piece = boardMap[square];
+    const base = "משבצת " + square;
+    if (!piece) return base + ", פנויה";
+    return base + ", " + PIECE_LABEL_HE[piece.type] + " " + COLOR_LABEL_HE[piece.color];
+  }
+
+  function moveFocus(squares, current, dx, dy) {
+    const [fileIdx, rank] = [FILES.indexOf(current[0]), parseInt(current[1], 10)];
+    const nf = fileIdx + dx;
+    const nr = rank + dy;
+    if (nf < 0 || nf > 7 || nr < 1 || nr > 8) return current;
+    return FILES[nf] + nr;
+  }
+
+  function openPromotionModal(colorForGlyph, onChoose) {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    const card = document.createElement("div");
+    card.className = "modal-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    const title = document.createElement("h3");
+    title.textContent = "לאיזה כלי להכתיר את הרגלי?";
+    card.appendChild(title);
+    const choices = document.createElement("div");
+    choices.className = "promotion-choices";
+    PROMOTION_CHOICES.forEach(function ([code, label, pieceType]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("aria-label", label);
+      const img = document.createElement("img");
+      img.src = pieceImageUrl(colorForGlyph, pieceType);
+      img.alt = "";
+      img.setAttribute("aria-hidden", "true");
+      btn.appendChild(img);
+      btn.addEventListener("click", function () {
+        document.body.removeChild(backdrop);
+        onChoose(code);
+      });
+      choices.appendChild(btn);
+    });
+    card.appendChild(choices);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    choices.querySelector("button").focus();
+  }
+
+  function appendHistoryEntry(instance, historyEl, label, san, explanation) {
+    const li = document.createElement("li");
+    const span = document.createElement("span");
+    span.textContent = label ? label + " " : "";
+    li.appendChild(span);
+    const token = document.createElement("span");
+    token.textContent = san;
+    li.appendChild(token);
+    historyEl.appendChild(li);
+    window.ChessNotation.attachToken(
+      token,
+      function () {
+        return explanation;
+      },
+      function () {
+        emit(instance, { type: "notation_open", token: san });
+      }
+    );
+    historyEl.scrollTop = historyEl.scrollHeight;
+  }
+
+  // --- Normal two-sided chess demo -----------------------------------
+
+  function initChess(container, opts) {
+    const instance = {
+      id: nextInstanceId++,
+      mode: "chess",
+      listeners: [],
+      locked: false,
+      onAction: function (cb) {
+        instance.listeners.push(cb);
+      },
+      lock: function () {
+        instance.locked = true;
+      },
+      unlock: function () {
+        instance.locked = false;
+      },
+    };
+
+    const moveUrl = opts.moveUrl || "/preview/api/chess/move";
+    const sideEl = opts.sideEl;
+    const historyEl = opts.historyEl;
+    const messageEl = opts.messageEl;
+    let learnerColor = opts.learnerColor || "white";
+
+    let fen = opts.initialFen;
+    let selected = null;
+    let destinations = {}; // square -> {capture, promotion}
+    let gameOver = false;
+    let focusSquare = "e1";
+    let moveHistory = []; // [{san, explanation}], mirrors the history list in the DOM
+
+    const squares = buildGrid(container, "לוח שחמט");
+    render();
+    setRovingFocus(squares, focusSquare);
+
+    function render() {
+      const boardMap = parseFenBoard(fen);
+      renderPieces(squares, boardMap);
+      Object.entries(squares).forEach(function ([square, btn]) {
+        btn.setAttribute("aria-label", squareAriaLabel(square, boardMap));
+      });
+      const turn = sideToMove(fen);
+      sideEl.textContent = "תור " + COLOR_LABEL_HE[turn] + " (הלומד משחק ב" + COLOR_LABEL_HE[learnerColor] + ")";
+    }
+
+    function redrawCues(boardMap) {
+      clearCues(squares);
+      if (selected) {
+        squareButton(squares, selected).classList.add("is-selected");
+        Object.entries(destinations).forEach(function ([square, info]) {
+          const btn = squareButton(squares, square);
+          addCue(btn, info.capture ? "cue-ring" : "cue-dot");
+        });
+      }
+    }
+
+    async function select(square) {
+      selected = square;
+      const data = await postJson("/preview/api/chess/legal-moves", { fen: fen, square: square });
+      destinations = {};
+      data.destinations.forEach(function (d) {
+        destinations[d.square] = { capture: d.capture, promotion: d.promotion };
+      });
+      redrawCues();
+      emit(instance, { type: "select", square: square });
+    }
+
+    function deselect() {
+      selected = null;
+      destinations = {};
+      redrawCues();
+    }
+
+    async function finishMove(toSquare, promotion) {
+      const fromSquare = selected;
+      let result;
+      try {
+        const extra = typeof opts.moveExtra === "function" ? opts.moveExtra() : {};
+        result = await postJson(
+          moveUrl,
+          Object.assign({ fen: fen, from: fromSquare, to: toSquare, promotion: promotion || null }, extra)
+        );
+      } catch (err) {
+        emit(instance, { type: "illegal_attempt", from: fromSquare, to: toSquare });
+        deselect();
+        return;
+      }
+      fen = result.fen;
+      deselect();
+      render();
+      moveHistory.push({ san: result.san, explanation: result.explanation });
+      appendHistoryEntry(instance, historyEl, null, result.san, result.explanation);
+      emit(instance, {
+        type: "legal_move",
+        from: fromSquare,
+        to: toSquare,
+        san: result.san,
+        piece: result.piece,
+        color: result.color,
+      });
+      if (result.checkmate) {
+        gameOver = true;
+        messageEl.textContent = "שח ומט. המשחק הסתיים.";
+      } else if (result.stalemate) {
+        gameOver = true;
+        messageEl.textContent = "פט. המשחק הסתיים בשוויון.";
+      } else if (result.game_over) {
+        gameOver = true;
+        messageEl.textContent = "המשחק הסתיים.";
+      } else if (result.check) {
+        messageEl.textContent = "שח!";
+      } else {
+        messageEl.textContent = "";
+      }
+      if (typeof opts.onMoveCommitted === "function") opts.onMoveCommitted(result);
+    }
+
+    async function activate(square) {
+      if (gameOver || instance.locked) return;
+      const boardMap = parseFenBoard(fen);
+      const turn = sideToMove(fen);
+      const piece = boardMap[square];
+
+      if (selected === null) {
+        if (piece && piece.color === turn) await select(square);
+        return;
+      }
+      if (square === selected) {
+        deselect();
+        return;
+      }
+      if (piece && piece.color === turn) {
+        await select(square);
+        return;
+      }
+      if (destinations[square]) {
+        if (destinations[square].promotion) {
+          const movingColor = turn;
+          openPromotionModal(movingColor, function (code) {
+            emit(instance, { type: "promotion_choice", square: square, piece: code });
+            finishMove(square, code);
+          });
+        } else {
+          await finishMove(square, null);
+        }
+        return;
+      }
+      emit(instance, { type: "illegal_attempt", from: selected, to: square });
+    }
+
+    container.addEventListener("click", function (event) {
+      const btn = event.target.closest(".square");
+      if (!btn) return;
+      focusSquare = btn.dataset.square;
+      setRovingFocus(squares, focusSquare);
+      activate(focusSquare);
+    });
+
+    container.addEventListener("keydown", function (event) {
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+      if (arrows[event.key]) {
+        event.preventDefault();
+        const [dx, dy] = arrows[event.key];
+        focusSquare = moveFocus(squares, focusSquare, dx, dy);
+        setRovingFocus(squares, focusSquare);
+        squareButton(squares, focusSquare).focus();
+      } else if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        activate(focusSquare);
+      }
+    });
+
+    function rebuildHistoryDom() {
+      historyEl.innerHTML = "";
+      moveHistory.forEach(function (entry) {
+        appendHistoryEntry(instance, historyEl, null, entry.san, entry.explanation);
+      });
+    }
+
+    instance.getState = function () {
+      return { fen: fen, learnerColor: learnerColor, history: moveHistory.slice() };
+    };
+    instance.restoreState = async function (state) {
+      fen = state.fen;
+      learnerColor = state.learnerColor || learnerColor;
+      moveHistory = (state.history || []).slice();
+      rebuildHistoryDom();
+      deselect();
+      render();
+      const status = await postJson("/preview/api/chess/status", { fen: fen });
+      gameOver = status.game_over;
+      if (status.checkmate) messageEl.textContent = "שח ומט. המשחק הסתיים.";
+      else if (status.stalemate) messageEl.textContent = "פט. המשחק הסתיים בשוויון.";
+      else if (status.game_over) messageEl.textContent = "המשחק הסתיים.";
+      else if (status.check) messageEl.textContent = "שח!";
+      else messageEl.textContent = "";
+    };
+    instance.setLearnerColor = function (color) {
+      learnerColor = color;
+      render();
+    };
+    instance.reset = function () {
+      fen = opts.initialFen;
+      gameOver = false;
+      moveHistory = [];
+      historyEl.innerHTML = "";
+      messageEl.textContent = "";
+      deselect();
+      render();
+      emit(instance, { type: "reset" });
+    };
+
+    return instance;
+  }
+
+  // --- Movement-to-target drill ---------------------------------------
+
+  function initDrill(container, opts) {
+    const instance = {
+      id: nextInstanceId++,
+      mode: "drill",
+      listeners: [],
+      locked: false,
+      onAction: function (cb) {
+        instance.listeners.push(cb);
+      },
+      lock: function () {
+        instance.locked = true;
+      },
+      unlock: function () {
+        instance.locked = false;
+      },
+    };
+
+    const messageEl = opts.messageEl;
+    const fixture = opts.fixture;
+    const moveUrl = opts.moveUrl || "/preview/api/drill/move";
+
+    let state = opts.initialState;
+    let selected = null;
+    let destinations = [];
+
+    const squares = buildGrid(container, "תרגיל תנועה");
+    let focusSquare = state.position;
+    render();
+    setRovingFocus(squares, focusSquare);
+
+    // Obstacles, then any still-uncaptured `capturable` pieces, then
+    // finally the learner's own piece -- in that order, so that once
+    // the piece actually moves onto a capturable square (a capture),
+    // its own glyph naturally overwrites/replaces the captured one on
+    // that same square, exactly like a real chess capture (WP6 A4:
+    // "keep the target visible without hiding the capturable pawn;
+    // remove it on success").
+    function boardMapFromState() {
+      const map = {};
+      state.obstacles.forEach(function (sq) {
+        map[sq] = { color: state.obstacle_color || "black", type: "P" };
+      });
+      (state.capturable || []).forEach(function (sq) {
+        map[sq] = { color: "black", type: "P" };
+      });
+      map[state.position] = { color: state.color || "white", type: state.piece };
+      return map;
+    }
+
+    // The target square shows exactly one of: the target icon (not yet
+    // reached) or the small checkmark badge (reached) -- never both, and
+    // never nothing. Called from every render path (including restoring
+    // an already-completed drill) so the correct end state is always
+    // idempotent; the one-shot flash animation and screen-reader
+    // announcement are handled separately, only at the moment of a live
+    // arrival (see activate()).
+    function drawTargetCue() {
+      const targetBtn = squareButton(squares, state.target);
+      targetBtn.querySelectorAll(".cue-target, .cue-checkmark").forEach(function (c) {
+        c.remove();
+      });
+      if (state.reached) {
+        addCheckmark(targetBtn);
+      } else {
+        addCue(targetBtn, "cue-target");
+      }
+    }
+
+    function render() {
+      const boardMap = boardMapFromState();
+      renderPieces(squares, boardMap);
+      Object.entries(squares).forEach(function ([square, btn]) {
+        btn.setAttribute("aria-label", squareAriaLabel(square, boardMap));
+      });
+      drawTargetCue();
+      if (state.reached) messageEl.textContent = "הגעתם ליעד!";
+    }
+
+    function redrawCues() {
+      clearCuesKeepTarget();
+      if (selected) {
+        squareButton(squares, selected).classList.add("is-selected");
+        destinations.forEach(function (square) {
+          addCue(squareButton(squares, square), "cue-dot");
+        });
+      }
+      drawTargetCue();
+    }
+
+    function clearCuesKeepTarget() {
+      Object.values(squares).forEach(function (btn) {
+        btn.classList.remove("is-selected");
+        btn.querySelectorAll(".cue").forEach(function (cue) {
+          cue.remove();
+        });
+      });
+    }
+
+    async function select(square) {
+      selected = square;
+      const data = await postJson("/preview/api/drill/legal-moves", { state: state });
+      destinations = data.destinations;
+      redrawCues();
+      emit(instance, { type: "select", square: square });
+    }
+
+    function deselect() {
+      selected = null;
+      destinations = [];
+      redrawCues();
+    }
+
+    async function activate(square) {
+      if (state.reached || instance.locked) return;
+      if (selected === null) {
+        if (square === state.position) await select(square);
+        return;
+      }
+      if (square === selected) {
+        deselect();
+        return;
+      }
+      // The drill has exactly one piece, so any other square is either a
+      // legal destination or an illegal attempt -- the server (not a
+      // client-side guess) decides which, via the same drill_engine
+      // function the highlighted dots came from.
+      const extra = typeof opts.moveExtra === "function" ? opts.moveExtra() : {};
+      const data = await postJson(moveUrl, Object.assign({ state: state, destination: square }, extra));
+      const justReached = data.actions.some(function (action) {
+        return action.type === "target_reached";
+      });
+      state = data.state;
+      data.actions.forEach(function (action) {
+        emit(instance, action);
+      });
+      deselect();
+      render();
+      if (justReached) {
+        const targetBtn = squareButton(squares, state.target);
+        targetBtn.classList.add("square-success-flash");
+        setTimeout(function () {
+          targetBtn.classList.remove("square-success-flash");
+        }, 1800);
+      }
+    }
+
+    container.addEventListener("click", function (event) {
+      const btn = event.target.closest(".square");
+      if (!btn) return;
+      focusSquare = btn.dataset.square;
+      setRovingFocus(squares, focusSquare);
+      activate(focusSquare);
+    });
+
+    container.addEventListener("keydown", function (event) {
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+      if (arrows[event.key]) {
+        event.preventDefault();
+        const [dx, dy] = arrows[event.key];
+        focusSquare = moveFocus(squares, focusSquare, dx, dy);
+        setRovingFocus(squares, focusSquare);
+        squareButton(squares, focusSquare).focus();
+      } else if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        activate(focusSquare);
+      }
+    });
+
+    instance.getState = function () {
+      return state;
+    };
+    instance.restoreState = function (newState) {
+      state = newState;
+      deselect();
+      render();
+    };
+    instance.reset = async function () {
+      const data = await postJson("/preview/api/drill/new", { fixture: fixture });
+      state = data.state;
+      messageEl.textContent = "";
+      Object.values(squares).forEach(function (btn) {
+        btn.classList.remove("square-success-flash");
+      });
+      deselect();
+      render();
+      emit(instance, { type: "reset" });
+    };
+
+    return instance;
+  }
+
+  // WP7 items 23/26/27/29: a reusable, non-interactive overlay for the
+  // last move's origin/destination (via the existing addCue/.cue
+  // pattern -- callers just pick their own squares) and a static
+  // directional arrow between two squares, layered over the board
+  // without intercepting clicks or covering pieces. The arrow is
+  // drawn once, not animated, so it already respects
+  // prefers-reduced-motion by construction -- only the *timing* of
+  // when it appears (the caller's own pause before calling this) is
+  // ever motion-sensitive, not the mark itself.
+  function drawArrow(container, squares, fromSquare, toSquare) {
+    clearArrow(container);
+    const fromBtn = squareButton(squares, fromSquare);
+    const toBtn = squareButton(squares, toSquare);
+    if (!fromBtn || !toBtn) return;
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const containerRect = container.getBoundingClientRect();
+    const fromRect = fromBtn.getBoundingClientRect();
+    const toRect = toBtn.getBoundingClientRect();
+    const x1 = fromRect.left + fromRect.width / 2 - containerRect.left;
+    const y1 = fromRect.top + fromRect.height / 2 - containerRect.top;
+    const x2 = toRect.left + toRect.width / 2 - containerRect.left;
+    const y2 = toRect.top + toRect.height / 2 - containerRect.top;
+
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "board-arrow-overlay");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 " + containerRect.width + " " + containerRect.height);
+
+    const markerId = "board-arrow-head-" + nextInstanceId++;
+    svg.innerHTML =
+      '<defs><marker id="' + markerId + '" markerWidth="8" markerHeight="8" refX="4" refY="4" ' +
+      'orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 Z" class="board-arrow-point"/></marker></defs>' +
+      '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" class="board-arrow-line" ' +
+      'marker-end="url(#' + markerId + ')"/>';
+    container.appendChild(svg);
+    return svg;
+  }
+
+  function clearArrow(container) {
+    container.querySelectorAll(".board-arrow-overlay").forEach(function (el) {
+      el.remove();
+    });
+  }
+
+  function emitStandaloneNotationOpen(token) {
+    actionLog.push({ instanceId: null, mode: "notation", type: "notation_open", token: token, t: Date.now() });
+  }
+
+  return {
+    initChess: initChess,
+    initDrill: initDrill,
+    actionLog: actionLog,
+    emitStandaloneNotationOpen: emitStandaloneNotationOpen,
+    // WP6B: exposed so curriculum.js can build its own real, alternating-
+    // turn "play_task" board (whose server response shape -- wrong-task/
+    // retried/opponent-reply -- doesn't match initChess's own moveUrl
+    // contract) without duplicating any of this rendering logic. Every
+    // function below is pure/stateless with respect to the module itself
+    // (no shared mutable state touched), so exposing them changes nothing
+    // about initChess/initDrill's own existing behavior.
+    FILES: FILES,
+    parseFenBoard: parseFenBoard,
+    sideToMove: sideToMove,
+    buildGrid: buildGrid,
+    squareButton: squareButton,
+    setRovingFocus: setRovingFocus,
+    clearCues: clearCues,
+    addCue: addCue,
+    addCheckmark: addCheckmark,
+    renderPieces: renderPieces,
+    squareAriaLabel: squareAriaLabel,
+    moveFocus: moveFocus,
+    openPromotionModal: openPromotionModal,
+    postJson: postJson,
+    drawArrow: drawArrow,
+    clearArrow: clearArrow,
+  };
+})();

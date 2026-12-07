@@ -1,0 +1,1032 @@
+/* Static-pilot port of app/static/js/curriculum.js (the WP7 real-
+   curriculum lesson runner). Rendering/UI logic is unchanged from the
+   original; what changed:
+
+   - No server: `postLesson` calls local_api.js (curriculum_runner.js's
+     in-browser state machine) instead of `fetch`.
+   - `bootstrap`/`legend` come directly from curriculum_runner.js /
+     notation_explain.js instead of a server-rendered JSON script tag.
+   - Every sendEvent/visible-time-tracking call is removed: this pilot
+     collects no analytics, timing, or event logs at all (the user's
+     explicit scope for this build) -- only the sound-cue/UI-feedback
+     logic that depended on an action's *type*, never its own logging,
+     survives.
+   - Asset URLs are resolved relative to this module's own location
+     (via import.meta.url) instead of root-absolute "/static/..." paths,
+     so the pilot works when published under a GitHub Pages subpath.
+*/
+import * as runner from "./curriculum_runner.js";
+import * as ne from "./notation_explain.js";
+import { postLesson as localPostLesson } from "./local_api.js";
+
+(function () {
+  "use strict";
+
+  window.CHESS_TUTOR_LEGEND = ne.LEGEND;
+
+  const bootstrap = runner.buildBootstrap();
+  const attemptId = bootstrap.attemptId;
+  const num = bootstrap.num;
+  const step = bootstrap.step;
+  const kind = bootstrap.kind;
+  const content = bootstrap.content || {};
+
+  const root = document.getElementById("curriculum-root");
+  const staleBanner = document.getElementById("curriculum-stale-banner");
+
+  function showStale(messageHe) {
+    staleBanner.textContent =
+      messageHe || "ההתקדמות המוצגת כבר אינה עדכנית. רענון הדף יציג את המצב הנכון.";
+    staleBanner.hidden = false;
+  }
+
+  function showSaveError(container, messageHe) {
+    let box = container.querySelector(".pilot-save-error");
+    if (!box) {
+      box = document.createElement("p");
+      box.className = "pilot-save-error";
+      box.setAttribute("role", "alert");
+      container.appendChild(box);
+    }
+    box.textContent = messageHe;
+  }
+
+  async function postLesson(url, body) {
+    return localPostLesson(url, Object.assign({ attempt_id: attemptId }, body));
+  }
+
+  function handledStale(result) {
+    if (result.status === 409 && result.json && result.json.stale) {
+      showStale(result.json.message_he);
+      return true;
+    }
+    return false;
+  }
+
+  // --- Mute control + local sound cues --------------------------------
+
+  const MUTE_KEY = "chessTutorMuted";
+  const ASSET_BASE = new URL(".", import.meta.url);
+  function assetUrl(relativeToRoot) {
+    return new URL(relativeToRoot, ASSET_BASE).href;
+  }
+  const SOUND_URLS = {
+    success_chime: assetUrl("../audio/success_chime.wav"),
+    move: assetUrl("../audio/move.wav"),
+    capture: assetUrl("../audio/capture.wav"),
+    check: assetUrl("../audio/check.wav"),
+    checkmate: assetUrl("../audio/checkmate.wav"),
+    corrective: assetUrl("../audio/corrective.wav"),
+  };
+  const audioCache = {};
+
+  function isMuted() {
+    try {
+      return localStorage.getItem(MUTE_KEY) === "1";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function setMuted(value) {
+    try {
+      localStorage.setItem(MUTE_KEY, value ? "1" : "0");
+    } catch (err) {
+      // Private browsing / storage blocked: the toggle still works for
+      // this page view, it just won't be remembered next time.
+    }
+  }
+
+  function playSound(name) {
+    if (isMuted()) return;
+    const url = SOUND_URLS[name];
+    if (!url) return;
+    let audio = audioCache[name];
+    if (!audio) {
+      audio = new Audio(url);
+      audioCache[name] = audio;
+    }
+    try {
+      audio.currentTime = 0;
+      audio.play().catch(function () {});
+    } catch (err) {
+      // Playback can legitimately fail (autoplay policy before any
+      // gesture, codec issue); scoring/progression never depends on it.
+    }
+  }
+
+  function pickMoveCue(flags) {
+    flags = flags || {};
+    if (flags.checkmate) return "checkmate";
+    if (flags.check) return "check";
+    if (flags.capture) return "capture";
+    return "move";
+  }
+
+  const muteToggle = document.getElementById("lesson-mute-toggle");
+  function refreshMuteToggle() {
+    const muted = isMuted();
+    muteToggle.setAttribute("aria-pressed", muted ? "true" : "false");
+    muteToggle.textContent = muted ? "בטלו השתקת צלילים" : "השתיקו צלילים";
+  }
+  if (muteToggle) {
+    refreshMuteToggle();
+    muteToggle.addEventListener("click", function () {
+      setMuted(!isMuted());
+      refreshMuteToggle();
+    });
+  }
+
+  // --- Shared scaffolding ----------------------------------------------
+
+  function fitBoardSquare(colEl, wrapEl) {
+    function update() {
+      const w = colEl.clientWidth;
+      const h = colEl.clientHeight;
+      const size = Math.max(180, Math.floor(Math.min(w, h)) - 2);
+      wrapEl.style.width = size + "px";
+      wrapEl.style.height = size + "px";
+    }
+    update();
+    window.addEventListener("resize", update);
+    if (window.ResizeObserver) {
+      new ResizeObserver(update).observe(colEl);
+    }
+    return update;
+  }
+
+  function buildBishopGuide() {
+    const wrap = document.createElement("div");
+    wrap.className = "bishop-guide";
+    const img = document.createElement("img");
+    img.src = assetUrl("../img/bishop.svg");
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    img.className = "bishop-avatar";
+    const bubble = document.createElement("div");
+    bubble.className = "bishop-bubble";
+    const speech = document.createElement("p");
+    speech.className = "bishop-speech";
+    speech.setAttribute("role", "status");
+    speech.setAttribute("aria-live", "polite");
+    bubble.appendChild(speech);
+    wrap.appendChild(img);
+    wrap.appendChild(bubble);
+    wrap.say = function (text) {
+      speech.innerHTML = text ? window.ChessNotation.wrapLtrTokens(text) : "";
+    };
+    return wrap;
+  }
+
+  function buildPager(cardsHe, opts) {
+    opts = opts || {};
+    let idx = opts.startAtLast ? cardsHe.length - 1 : 0;
+
+    const wrap = document.createElement("div");
+    wrap.className = "lesson-pager";
+    const indicator = document.createElement("p");
+    indicator.className = "pager-indicator";
+    const navRow = document.createElement("div");
+    navRow.className = "pager-nav";
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "secondary-button pager-prev";
+    prevBtn.textContent = "הקודם";
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "secondary-button pager-next";
+    nextBtn.textContent = "הבא";
+    navRow.appendChild(prevBtn);
+    navRow.appendChild(nextBtn);
+    wrap.appendChild(indicator);
+    wrap.appendChild(navRow);
+
+    let speak = null;
+
+    function render() {
+      if (speak) speak(cardsHe[idx]);
+      indicator.textContent = cardsHe.length > 1 ? idx + 1 + " / " + cardsHe.length : "";
+      prevBtn.disabled = idx === 0;
+      nextBtn.disabled = idx === cardsHe.length - 1;
+      if (typeof opts.onCardChange === "function") {
+        opts.onCardChange(idx);
+      }
+      if (idx === cardsHe.length - 1 && typeof opts.onLastReached === "function") {
+        opts.onLastReached();
+      }
+    }
+
+    prevBtn.addEventListener("click", function () {
+      if (idx > 0) {
+        idx -= 1;
+        render();
+      }
+    });
+    nextBtn.addEventListener("click", function () {
+      if (idx < cardsHe.length - 1) {
+        idx += 1;
+        render();
+      }
+    });
+
+    wrap.setSpeak = function (fn) {
+      speak = fn;
+      render();
+    };
+    return wrap;
+  }
+
+  function primaryButton(label) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "primary-button";
+    btn.textContent = label;
+    return btn;
+  }
+
+  function buildLessonLayout(boardClass) {
+    const layoutEl = document.createElement("div");
+    layoutEl.className = "lesson-layout";
+
+    const boardCol = document.createElement("div");
+    boardCol.className = "lesson-board-col";
+    const boardWrap = document.createElement("div");
+    boardWrap.className = "lesson-board-wrap";
+    const boardDiv = document.createElement("div");
+    boardDiv.className = boardClass;
+    boardWrap.appendChild(boardDiv);
+    boardCol.appendChild(boardWrap);
+
+    const messageEl = document.createElement("p");
+    messageEl.className = "lesson-board-message";
+    messageEl.setAttribute("role", "status");
+    messageEl.setAttribute("aria-live", "polite");
+    boardCol.appendChild(messageEl);
+
+    const panelEl = document.createElement("div");
+    panelEl.className = "lesson-panel";
+    const bishop = buildBishopGuide();
+    panelEl.appendChild(bishop);
+
+    layoutEl.appendChild(boardCol);
+    layoutEl.appendChild(panelEl);
+
+    const refitBoard = fitBoardSquare(boardCol, boardWrap);
+
+    const sideEl = document.createElement("p");
+    const historyEl = document.createElement("ol");
+
+    return {
+      layout: layoutEl, boardDiv: boardDiv, panel: panelEl, bishop: bishop,
+      sideEl: sideEl, historyEl: historyEl, messageEl: messageEl, refitBoard: refitBoard,
+    };
+  }
+
+  function lessonActions() {
+    const actions = document.createElement("div");
+    actions.className = "lesson-actions";
+    return actions;
+  }
+
+  async function advanceOrShowError(panelEl, btn) {
+    btn.disabled = true;
+    const result = await postLesson("/session/" + num + "/lesson/advance", { from_step: step });
+    if (handledStale(result)) return;
+    if (result.status !== 200) {
+      showSaveError(panelEl, "שמירת ההתקדמות נכשלה. נסו שוב.");
+      btn.disabled = false;
+      return;
+    }
+    location.reload();
+  }
+
+  // --- Step renderers ------------------------------------------------------
+
+  function renderIntro(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    if (content.boardFen) {
+      window.ChessTutorBoard.initChess(built.boardDiv, {
+        initialFen: content.boardFen,
+        sideEl: built.sideEl,
+        historyEl: built.historyEl,
+        messageEl: built.messageEl,
+      }).lock();
+    }
+
+    const hasFindSquare = "found" in content;
+    let alreadyFound = hasFindSquare && !!content.found;
+    let findUnlocked = !hasFindSquare || alreadyFound;
+
+    const taskFeedback = document.createElement("p");
+    taskFeedback.className = "lesson-task-feedback";
+    taskFeedback.setAttribute("role", "status");
+    taskFeedback.setAttribute("aria-live", "polite");
+    if (alreadyFound) taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.foundMessageHe);
+
+    const actions = lessonActions();
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    continueBtn.hidden = hasFindSquare && !alreadyFound;
+    continueBtn.addEventListener("click", function () {
+      advanceOrShowError(built.panel, continueBtn);
+    });
+    actions.appendChild(continueBtn);
+
+    let demoMarkEl = null;
+    function clearDemoMark() {
+      if (demoMarkEl) {
+        demoMarkEl.remove();
+        demoMarkEl = null;
+      }
+    }
+    function showDemoMark(square) {
+      clearDemoMark();
+      const btn = built.boardDiv.querySelector('.square[data-square="' + square + '"]');
+      if (!btn) return;
+      const cue = document.createElement("span");
+      cue.className = "cue cue-demo";
+      btn.appendChild(cue);
+      demoMarkEl = cue;
+    }
+
+    const pager = buildPager(content.cardsHe, {
+      startAtLast: alreadyFound,
+      onCardChange: function (idx) {
+        if (!content.demoSquare) return;
+        if (idx === content.demoSquareCardIndex) showDemoMark(content.demoSquare);
+        else clearDemoMark();
+      },
+      onLastReached: function () {
+        findUnlocked = true;
+      },
+    });
+    pager.setSpeak(function (text) {
+      built.bishop.say(text);
+    });
+
+    built.panel.appendChild(pager);
+    built.panel.appendChild(taskFeedback);
+    built.panel.appendChild(actions);
+
+    if (hasFindSquare) {
+      function submitFind(square) {
+        if (!findUnlocked || alreadyFound || !square) return;
+        postLesson("/session/" + num + "/lesson/find", { square: square }).then(function (result) {
+          if (handledStale(result)) return;
+          if (result.status !== 200) {
+            showSaveError(built.panel, "שמירת הניסיון נכשלה. נסו שוב.");
+            return;
+          }
+          taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he);
+          if (result.json.correct && !alreadyFound) {
+            alreadyFound = true;
+            continueBtn.hidden = false;
+            const btn = built.boardDiv.querySelector('.square[data-square="' + square + '"]');
+            if (btn) btn.classList.add("is-selected", "square-success-flash");
+            if (content.foundSound) playSound(content.foundSound);
+          } else if (!result.json.correct) {
+            playSound("corrective");
+          }
+        });
+      }
+      if (alreadyFound && content.findSquare) {
+        const foundBtn = built.boardDiv.querySelector('.square[data-square="' + content.findSquare + '"]');
+        if (foundBtn) foundBtn.classList.add("is-selected");
+      }
+      built.boardDiv.addEventListener("click", function (event) {
+        const btn = event.target.closest(".square");
+        if (btn) submitFind(btn.dataset.square);
+      });
+      built.boardDiv.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const btn = event.target.closest(".square");
+        if (btn) submitFind(btn.dataset.square);
+      });
+    }
+
+    root.appendChild(built.layout);
+    built.refitBoard();
+  }
+
+  function renderDrill(root) {
+    const built = buildLessonLayout("drill-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    const hasProgress =
+      content.state.history.length > 1 || content.state.illegal_attempts > 0 || content.state.reached;
+
+    const pager = buildPager(content.cardsHe, {
+      startAtLast: hasProgress,
+      onLastReached: function () {
+        drillInstance.unlock();
+      },
+    });
+    pager.setSpeak(function (text) {
+      built.bishop.say(text);
+    });
+    built.panel.appendChild(pager);
+
+    const hintBtn = document.createElement("button");
+    hintBtn.type = "button";
+    hintBtn.className = "secondary-button";
+    hintBtn.textContent = "רמז";
+    const hintText = document.createElement("p");
+    hintText.className = "lesson-hint-text";
+    hintText.hidden = true;
+    hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe || "");
+    hintBtn.addEventListener("click", function () {
+      hintText.hidden = false;
+      hintBtn.disabled = true;
+    });
+    built.panel.appendChild(hintBtn);
+    built.panel.appendChild(hintText);
+
+    const taskFeedback = document.createElement("p");
+    taskFeedback.className = "lesson-task-feedback";
+    taskFeedback.setAttribute("role", "status");
+    taskFeedback.setAttribute("aria-live", "polite");
+    built.panel.appendChild(taskFeedback);
+
+    const actions = lessonActions();
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "secondary-button";
+    function updateResetLabel(reached) {
+      resetBtn.textContent = reached ? "תרגלו שוב" : "התחילו מחדש";
+    }
+    updateResetLabel(content.state.reached);
+    let currentRun = typeof content.run === "number" ? content.run : 1;
+    resetBtn.addEventListener("click", async function () {
+      resetBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/drill/reset", { from_run: currentRun });
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "האיפוס נכשל. נסו שוב.");
+        resetBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    continueBtn.hidden = !content.state.reached;
+    continueBtn.addEventListener("click", function () {
+      advanceOrShowError(built.panel, continueBtn);
+    });
+
+    actions.appendChild(resetBtn);
+    actions.appendChild(continueBtn);
+    built.panel.appendChild(actions);
+
+    const drillInstance = window.ChessTutorBoard.initDrill(built.boardDiv, {
+      fixture: step,
+      initialState: content.state,
+      messageEl: built.messageEl,
+      moveUrl: "/session/" + num + "/lesson/drill/move",
+      moveExtra: function () {
+        return { attempt_id: attemptId };
+      },
+    });
+    if (!hasProgress) drillInstance.lock();
+    let suppressMoveCue = false;
+    drillInstance.onAction(function (action) {
+      if (action.type === "legal_move") {
+        suppressMoveCue = false;
+        setTimeout(function () {
+          if (!suppressMoveCue) playSound(action.cue || "move");
+        }, 0);
+      }
+      if (action.type === "target_reached") {
+        suppressMoveCue = true;
+        continueBtn.hidden = false;
+        updateResetLabel(true);
+        playSound(action.cue || "success_chime");
+      }
+      if (action.type === "illegal_attempt") {
+        playSound(action.cue || "corrective");
+      }
+      if (action.type === "wrong_task") {
+        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(action.message_he || "");
+        playSound(action.cue || "corrective");
+      }
+    });
+  }
+
+  function renderPredict(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+    window.ChessTutorBoard.initChess(built.boardDiv, {
+      initialFen: content.fen,
+      sideEl: built.sideEl,
+      historyEl: built.historyEl,
+      messageEl: built.messageEl,
+    }).lock();
+    built.bishop.say(content.promptHe);
+
+    let chosen = null;
+    const optionsDiv = document.createElement("div");
+    optionsDiv.className = "pilot-options";
+    content.options.forEach(function (opt) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerHTML = window.ChessNotation.wrapLtrTokens(opt.label_he);
+      btn.addEventListener("click", function () {
+        chosen = opt.id;
+        Array.from(optionsDiv.children).forEach(function (b) {
+          b.classList.remove("option-chosen");
+        });
+        btn.classList.add("option-chosen");
+      });
+      optionsDiv.appendChild(btn);
+    });
+    built.panel.appendChild(optionsDiv);
+
+    const submitBtn = primaryButton("שלחו תשובה");
+    submitBtn.addEventListener("click", async function () {
+      if (!chosen) return;
+      submitBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/predict", { option_id: chosen });
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "שליחת התשובה נכשלה. נסו שוב.");
+        submitBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+    built.panel.appendChild(submitBtn);
+  }
+
+  function renderExplain(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+    window.ChessTutorBoard.initChess(built.boardDiv, {
+      initialFen: content.fen,
+      sideEl: built.sideEl,
+      historyEl: built.historyEl,
+      messageEl: built.messageEl,
+    }).lock();
+    built.bishop.say(content.promptHe);
+
+    const chosenNote = document.createElement("p");
+    chosenNote.className = "pilot-move-note";
+    chosenNote.appendChild(document.createTextNode("הניחוש שנבחר: "));
+    const targetSpan = document.createElement("span");
+    targetSpan.innerHTML = window.ChessNotation.wrapLtrTokens(String(content.chosenTarget));
+    chosenNote.appendChild(targetSpan);
+    built.panel.appendChild(chosenNote);
+
+    let chosen = null;
+    const optionsDiv = document.createElement("div");
+    optionsDiv.className = "pilot-options";
+    content.options.forEach(function (opt) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerHTML = window.ChessNotation.wrapLtrTokens(opt.text_he);
+      btn.addEventListener("click", function () {
+        chosen = opt.id;
+        Array.from(optionsDiv.children).forEach(function (b) {
+          b.classList.remove("option-chosen");
+        });
+        btn.classList.add("option-chosen");
+      });
+      optionsDiv.appendChild(btn);
+    });
+    built.panel.appendChild(optionsDiv);
+
+    const submitBtn = primaryButton("שלחו תשובה");
+    submitBtn.addEventListener("click", async function () {
+      if (!chosen) return;
+      submitBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/explain", { option_id: chosen });
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "שליחת התשובה נכשלה. נסו שוב.");
+        submitBtn.disabled = false;
+        return;
+      }
+      try {
+        sessionStorage.setItem("chessTutorJustSubmittedFeedback", "1");
+      } catch (err) {
+        // Private browsing / storage blocked: the feedback page simply
+        // stays silent on this load, same as any other restore.
+      }
+      location.reload();
+    });
+    built.panel.appendChild(submitBtn);
+  }
+
+  function renderFeedback(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    const box = document.createElement("div");
+    box.className = "pilot-feedback-box" + (content.predictCorrect && content.explainCorrect ? " is-correct" : "");
+    box.setAttribute("role", "status");
+    const text = document.createElement("p");
+    text.innerHTML = window.ChessNotation.wrapLtrTokens(content.feedbackHe);
+    box.appendChild(text);
+    built.panel.appendChild(box);
+    built.bishop.say(content.feedbackHe);
+
+    let justSubmittedFeedback = false;
+    try {
+      justSubmittedFeedback = sessionStorage.getItem("chessTutorJustSubmittedFeedback") === "1";
+      sessionStorage.removeItem("chessTutorJustSubmittedFeedback");
+    } catch (err) {
+      // Storage blocked: stays silent, same as any other restore.
+    }
+    if (justSubmittedFeedback) {
+      playSound(content.predictCorrect && content.explainCorrect ? "success_chime" : "corrective");
+    }
+
+    window.ChessTutorBoard.initChess(built.boardDiv, {
+      initialFen: content.revealFen,
+      sideEl: built.sideEl,
+      historyEl: built.historyEl,
+      messageEl: built.messageEl,
+    }).lock();
+
+    if (content.revealSan) {
+      const revealNote = document.createElement("p");
+      revealNote.className = "pilot-move-note";
+      revealNote.appendChild(document.createTextNode("המהלך הנכון: "));
+      const token = document.createElement("span");
+      token.textContent = content.revealSan;
+      revealNote.appendChild(token);
+      built.panel.appendChild(revealNote);
+      window.ChessNotation.attachToken(token, function () {
+        return content.revealExplanationHe;
+      });
+    }
+
+    const actions = lessonActions();
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "secondary-button";
+    retryBtn.textContent = "ניסיון נוסף";
+    retryBtn.addEventListener("click", async function () {
+      retryBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/retry", {});
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "לא הצלחנו להתחיל ניסיון נוסף. נסו שוב.");
+        retryBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+
+    const finishBtn = primaryButton(content.isFinal ? "סיום היחידה" : "המשך לשלב הבא");
+    finishBtn.addEventListener("click", async function () {
+      finishBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/complete", {});
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "לא הצלחנו להמשיך. נסו שוב.");
+        finishBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+
+    actions.appendChild(retryBtn);
+    actions.appendChild(finishBtn);
+    built.panel.appendChild(actions);
+  }
+
+  function renderChoiceReflection(root) {
+    if (step.endsWith("_feedback")) return renderFeedback(root);
+    if (step.endsWith("_explain")) return renderExplain(root);
+    return renderPredict(root);
+  }
+
+  function renderDone(root) {
+    const wrap = document.createElement("div");
+    wrap.className = "lesson-done";
+    const bishop = buildBishopGuide();
+    bishop.say(content.messageHe);
+    wrap.appendChild(bishop);
+
+    const actions = lessonActions();
+    actions.classList.add("lesson-done-actions");
+    const actionBtn = primaryButton(content.isSessionFinish ? "סיום המפגש" : "המשך");
+    actionBtn.addEventListener("click", async function () {
+      actionBtn.disabled = true;
+      const url = content.isSessionFinish
+        ? "/session/" + num + "/lesson/finish_session"
+        : "/session/" + num + "/lesson/advance";
+      const body = content.isSessionFinish ? {} : { from_step: step };
+      const result = await postLesson(url, body);
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(wrap, "הפעולה נכשלה. נסו שוב.");
+        actionBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+    actions.appendChild(actionBtn);
+    wrap.appendChild(actions);
+
+    const backLink = document.querySelector(".lesson-back-link");
+    if (backLink) backLink.classList.add("is-emphasized");
+    root.appendChild(wrap);
+  }
+
+  function renderPlayTask(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    const B = window.ChessTutorBoard;
+    let fen = content.fen;
+    let selected = null;
+    let destinations = {};
+    let lastMove = content.lastMove || null;
+    let terminal = content.terminal || null;
+    let gameOver = !!content.completed || !!terminal;
+    const hasProgress = content.run > 1 || content.completed || !!terminal;
+    let locked = terminal ? true : !hasProgress;
+
+    const pager = buildPager(content.cardsHe, {
+      startAtLast: hasProgress,
+      onLastReached: function () {
+        if (!terminal) locked = false;
+      },
+    });
+    pager.setSpeak(function (text) {
+      built.bishop.say(text);
+    });
+    built.panel.appendChild(pager);
+
+    let hintBtn = null;
+    if (content.hintHe) {
+      hintBtn = document.createElement("button");
+      hintBtn.type = "button";
+      hintBtn.className = "secondary-button";
+      hintBtn.textContent = "רמז";
+      const hintText = document.createElement("p");
+      hintText.className = "lesson-hint-text";
+      hintText.hidden = true;
+      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      hintBtn.addEventListener("click", function () {
+        hintText.hidden = false;
+        hintBtn.disabled = true;
+      });
+      built.panel.appendChild(hintBtn);
+      built.panel.appendChild(hintText);
+    }
+
+    const taskFeedback = document.createElement("p");
+    taskFeedback.className = "lesson-task-feedback";
+    taskFeedback.setAttribute("role", "status");
+    taskFeedback.setAttribute("aria-live", "polite");
+    if (terminal && content.terminalMessageHe) {
+      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.terminalMessageHe);
+    } else if (content.completed && content.successMessageHe) {
+      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.successMessageHe);
+    }
+    built.panel.appendChild(taskFeedback);
+
+    const actions = lessonActions();
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "secondary-button";
+    resetBtn.textContent = terminal ? "נסו שוב" : "התחילו מחדש";
+    let currentRun = typeof content.run === "number" ? content.run : 1;
+    resetBtn.addEventListener("click", async function () {
+      resetBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/play/reset", { from_run: currentRun });
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "האיפוס נכשל. נסו שוב.");
+        resetBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    continueBtn.hidden = !content.completed;
+    continueBtn.addEventListener("click", function () {
+      advanceOrShowError(built.panel, continueBtn);
+    });
+    actions.appendChild(resetBtn);
+    actions.appendChild(continueBtn);
+    built.panel.appendChild(actions);
+
+    const squares = B.buildGrid(built.boardDiv, "לוח משחק");
+    let focusSquare = "a1";
+
+    function clearLastMoveCues() {
+      Object.values(squares).forEach(function (btn) {
+        btn.querySelectorAll(".cue-lastmove").forEach(function (c) {
+          c.remove();
+        });
+      });
+    }
+
+    function paintLastMove() {
+      if (!lastMove) return;
+      const fromBtn = B.squareButton(squares, lastMove.from);
+      const toBtn = B.squareButton(squares, lastMove.to);
+      if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
+      if (toBtn) B.addCue(toBtn, "cue-lastmove");
+    }
+
+    function render() {
+      const boardMap = B.parseFenBoard(fen);
+      B.renderPieces(squares, boardMap);
+      Object.entries(squares).forEach(function (entry) {
+        entry[1].setAttribute("aria-label", B.squareAriaLabel(entry[0], boardMap));
+      });
+      clearLastMoveCues();
+      paintLastMove();
+    }
+
+    function redrawCues() {
+      B.clearCues(squares);
+      if (selected) {
+        B.squareButton(squares, selected).classList.add("is-selected");
+        Object.keys(destinations).forEach(function (sq) {
+          B.addCue(B.squareButton(squares, sq), destinations[sq].capture ? "cue-ring" : "cue-dot");
+        });
+      }
+      paintLastMove();
+    }
+
+    async function select(square) {
+      selected = square;
+      const data = await B.postJson("/preview/api/chess/legal-moves", { fen: fen, square: square });
+      destinations = {};
+      data.destinations.forEach(function (d) {
+        destinations[d.square] = { capture: d.capture, promotion: d.promotion };
+      });
+      redrawCues();
+    }
+
+    function deselect() {
+      selected = null;
+      destinations = {};
+      redrawCues();
+    }
+
+    function wait(ms) {
+      return new Promise(function (resolve) {
+        setTimeout(resolve, ms);
+      });
+    }
+
+    async function playStaged(body, learnerFrom, learnerTo, learnerCue) {
+      fen = body.learnerFen || body.fen;
+      lastMove = { from: learnerFrom, to: learnerTo };
+      B.clearArrow(built.boardDiv);
+      render();
+      playSound(learnerCue);
+
+      if (body.opponentMove) {
+        const pauseMs = body.pauseMs || 750;
+        await wait(pauseMs);
+        fen = body.fen;
+        lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
+        render();
+        B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
+        playSound(pickMoveCue(body.opponentMove));
+      }
+    }
+
+    async function submitMove(toSquare, promotion) {
+      const fromSquare = selected;
+      const result = await postLesson("/session/" + num + "/lesson/play/move", {
+        from: fromSquare,
+        to: toSquare,
+        promotion: promotion || null,
+      });
+      deselect();
+      if (handledStale(result)) return;
+      if (result.status === 409 && result.json && result.json.legal === false) {
+        taskFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
+        playSound("corrective");
+        return;
+      }
+      if (result.status !== 200) {
+        showSaveError(built.panel, "שליחת המהלך נכשלה. נסו שוב.");
+        return;
+      }
+      const body = result.json;
+
+      if (body.wrongTask) {
+        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        playSound("corrective");
+        return;
+      }
+
+      if (body.terminal) {
+        locked = true;
+        await playStaged(body, fromSquare, toSquare, pickMoveCue({ check: body.check, capture: body.capture }));
+        gameOver = true;
+        terminal = body.terminal;
+        resetBtn.textContent = "נסו שוב";
+        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        playSound("corrective");
+        return;
+      }
+
+      const learnerCue = body.completed
+        ? body.checkmate ? "checkmate" : "success_chime"
+        : pickMoveCue({ check: body.check, capture: body.capture });
+      await playStaged(body, fromSquare, toSquare, learnerCue);
+
+      if (body.completed) {
+        gameOver = true;
+        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
+        if (body.opponentMove) await wait(1500);
+        location.reload();
+        return;
+      }
+
+      let msg = "שיחקתם " + body.san + ".";
+      if (body.opponentMove) msg += " היריב שיחק " + body.opponentMove.san + ".";
+      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(msg);
+    }
+
+    async function activate(square) {
+      if (gameOver || locked) return;
+      const boardMap = B.parseFenBoard(fen);
+      const turn = B.sideToMove(fen);
+      const piece = boardMap[square];
+
+      if (selected === null) {
+        if (piece && piece.color === turn) await select(square);
+        return;
+      }
+      if (square === selected) {
+        deselect();
+        return;
+      }
+      if (piece && piece.color === turn) {
+        await select(square);
+        return;
+      }
+      if (destinations[square]) {
+        if (destinations[square].promotion) {
+          B.openPromotionModal(turn, function (code) {
+            submitMove(square, code);
+          });
+        } else {
+          await submitMove(square, null);
+        }
+        return;
+      }
+      deselect();
+    }
+
+    built.boardDiv.addEventListener("click", function (event) {
+      const btn = event.target.closest(".square");
+      if (!btn) return;
+      focusSquare = btn.dataset.square;
+      B.setRovingFocus(squares, focusSquare);
+      activate(focusSquare);
+    });
+    built.boardDiv.addEventListener("keydown", function (event) {
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+      if (arrows[event.key]) {
+        event.preventDefault();
+        focusSquare = B.moveFocus(squares, focusSquare, arrows[event.key][0], arrows[event.key][1]);
+        B.setRovingFocus(squares, focusSquare);
+        B.squareButton(squares, focusSquare).focus();
+      } else if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        activate(focusSquare);
+      }
+    });
+
+    B.setRovingFocus(squares, focusSquare);
+    render();
+  }
+
+  const RENDERERS = {
+    intro: renderIntro,
+    drill: renderDrill,
+    choice_reflection: renderChoiceReflection,
+    done: renderDone,
+    play_task: renderPlayTask,
+  };
+
+  const renderer = RENDERERS[kind];
+  if (renderer) {
+    renderer(root);
+  } else {
+    const p = document.createElement("p");
+    p.textContent = "תוכן הפרק אינו זמין בגרסה זו.";
+    root.appendChild(p);
+  }
+})();

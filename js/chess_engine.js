@@ -1,0 +1,151 @@
+// Adapter over vendor/chess.esm.js (chess.js v1.4.0), matching the
+// function shapes of app/chess_engine.py so curriculum_runner.js can
+// stay a faithful port of curriculum_runner.py. This is the only place
+// that decides legal destinations/accepted moves for the two-player
+// board, exactly as the Python original is for the server.
+import { Chess } from "../vendor/chess.esm.js";
+
+const SAN_DISAMBIGUATION = /^[KQRBN]([a-h]?[1-8]?)x?[a-h][1-8](=[QRBN])?[+#]?$/;
+
+export const PROMOTION_PIECES = { q: "q", r: "r", b: "b", n: "n" };
+
+export class IllegalMoveError extends Error {}
+
+export function initialFen() {
+  return "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+}
+
+function board(fen) {
+  return new Chess(fen);
+}
+
+export function pieceAt(fen, square) {
+  // python-chess's chess.Board(fen) tolerates a kingless/incomplete
+  // board (used by this app only for read-only display, e.g. the
+  // coordinate-reading demo's empty board); chess.js validates FEN
+  // strictly by default and would throw on exactly that board, so this
+  // one read-only occupancy query opts out of that check.
+  let chess;
+  try {
+    chess = new Chess(fen, { skipValidation: true });
+  } catch {
+    return null;
+  }
+  let piece;
+  try {
+    piece = chess.get(square);
+  } catch {
+    return null;
+  }
+  if (!piece) return null;
+  return { type: piece.type.toUpperCase(), color: piece.color === "w" ? "white" : "black" };
+}
+
+export function gameStatus(fen) {
+  const chess = board(fen);
+  return {
+    turn: chess.turn() === "w" ? "white" : "black",
+    check: chess.isCheck(),
+    checkmate: chess.isCheckmate(),
+    stalemate: chess.isStalemate(),
+    game_over: chess.isGameOver(),
+  };
+}
+
+export function legalDestinations(fen, fromSquare) {
+  const chess = board(fen);
+  let moves;
+  try {
+    moves = chess.moves({ square: fromSquare, verbose: true });
+  } catch {
+    return [];
+  }
+  const seen = new Map();
+  for (const move of moves) {
+    const dest = move.to;
+    const isPromo = Boolean(move.promotion);
+    let entry = seen.get(dest);
+    if (!entry) {
+      // chess.js's own isCapture() is false for en passant even though
+      // a piece is actually captured (verified empirically against
+      // this vendored build) -- treat isEnPassant() as a capture too,
+      // matching python-chess's board.is_capture().
+      entry = { square: dest, capture: move.isCapture() || move.isEnPassant(), promotion: isPromo };
+      seen.set(dest, entry);
+    }
+    if (isPromo) entry.promotion = true;
+  }
+  return Array.from(seen.values());
+}
+
+export function moveRequiresPromotion(fen, fromSquare, toSquare) {
+  const chess = board(fen);
+  let piece;
+  try {
+    piece = chess.get(fromSquare);
+  } catch {
+    return false;
+  }
+  if (!piece || piece.type !== "p") return false;
+  const rank = toSquare[1];
+  return rank === "1" || rank === "8";
+}
+
+export function chooseLocalReply(fen) {
+  const chess = board(fen);
+  const moves = chess.moves({ verbose: true });
+  if (moves.length === 0) {
+    throw new IllegalMoveError("no legal move available for the side to move");
+  }
+  const captures = moves.filter((m) => m.isCapture() || m.isEnPassant());
+  const chosen = captures.length ? captures[0] : moves[0];
+  const promotion = chosen.promotion || null;
+  return [chosen.from, chosen.to, promotion];
+}
+
+export function applyMove(fen, fromSquare, toSquare, promotion = null) {
+  const chess = board(fen);
+
+  let promotionPiece = null;
+  if (promotion !== null) {
+    promotionPiece = PROMOTION_PIECES[promotion.toLowerCase()];
+    if (!promotionPiece) {
+      throw new IllegalMoveError(`unknown promotion piece ${promotion}`);
+    }
+  }
+
+  const pieceBefore = chess.get(fromSquare);
+  if (!pieceBefore) {
+    throw new IllegalMoveError(`${fromSquare}-${toSquare} (promotion=${promotion}) is not legal`);
+  }
+  const color = pieceBefore.color === "w" ? "white" : "black";
+
+  let move;
+  try {
+    move = chess.move({ from: fromSquare, to: toSquare, promotion: promotionPiece || undefined });
+  } catch {
+    throw new IllegalMoveError(`${fromSquare}-${toSquare} (promotion=${promotion}) is not legal`);
+  }
+
+  const san = move.san;
+  const disambigMatch = SAN_DISAMBIGUATION.exec(san);
+  const disambiguation = Boolean(disambigMatch && disambigMatch[1]);
+
+  return {
+    fen: chess.fen(),
+    san,
+    piece: pieceBefore.type.toUpperCase(),
+    color,
+    from: fromSquare,
+    to: toSquare,
+    capture: move.isCapture() || move.isEnPassant(),
+    en_passant: move.isEnPassant(),
+    castle: move.isKingsideCastle() ? "kingside" : move.isQueensideCastle() ? "queenside" : null,
+    promotion: promotion ? promotion.toLowerCase() : null,
+    disambiguation,
+    check: chess.isCheck(),
+    checkmate: chess.isCheckmate(),
+    stalemate: chess.isStalemate(),
+    game_over: chess.isGameOver(),
+  };
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>קורס שח-מט למתחילים — גרסת ניסיון</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/board.css">
+</head>
+<body>
+  <main class="page lesson-page">
+    <section id="pilot-gate" class="card identify">
+      <h1>קורס שח-מט למתחילים — גרסת ניסיון</h1>
+      <form id="pilot-gate-form" novalidate>
+        <label for="password">סיסמה</label>
+        <input type="password" id="password" name="password" autocomplete="off">
+        <p id="password-error" class="error" role="alert" hidden></p>
+        <button type="submit" class="primary-button">כניסה</button>
+      </form>
+      <p class="field-instruction">
+        גרסת ניסיון חינמית וללא רישום: אין מזהה משתתף, אין איסוף נתונים ואין
+        שליחת תשובות או מהלכים לשום שרת. ההתקדמות בשיעור נשמרת רק בדפדפן
+        הזה, לצורך המשך המשחק בלבד -- וסגירת הכרטיסייה או ניקוי נתוני
+        האתר תמחק אותה.
+      </p>
+    </section>
+
+    <div id="lesson-shell" class="lesson-shell" hidden>
+      <header class="lesson-header">
+        <div class="lesson-header-text">
+          <h1>קורס שח-מט למתחילים -- פרק 1</h1>
+        </div>
+        <button type="button" id="lesson-mute-toggle" class="mute-toggle" aria-pressed="false">השתיקו צלילים</button>
+      </header>
+      <div id="curriculum-stale-banner" class="pilot-stale-banner" role="alert" hidden></div>
+      <div id="curriculum-root" class="lesson-root"></div>
+    </div>
+
+    <section id="finished-shell" class="card identify" hidden>
+      <h1>כל הכבוד!</h1>
+      <p>סיימתם את פרק 1 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.</p>
+    </section>
+  </main>
+  <script src="js/notation.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
