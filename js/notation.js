@@ -12,8 +12,18 @@ window.ChessNotation = (function () {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
+  // WP9A item 5: the one, minimal, intentional emphasis marker content
+  // strings are allowed to use ("**text**" -> a real <strong>, not just
+  // a visual bold) -- applied to already-escaped text, so the content
+  // itself never needs to carry raw HTML to be emphasized.
+  function applyBoldMarkers(escapedText) {
+    return escapedText.replace(/\*\*(.+?)\*\*/g, function (m, inner) {
+      return "<strong>" + inner + "</strong>";
+    });
+  }
+
   function wrapLtrTokens(text) {
-    return escapeHtml(text).replace(COORD_RE, function (m) {
+    return applyBoldMarkers(escapeHtml(text)).replace(COORD_RE, function (m) {
       return '<span dir="ltr">' + m + "</span>";
     });
   }

@@ -149,6 +149,405 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
   }
 
+  // --- WP9B: progressive Hebrew reference pages (עזרים) ----------------
+  // Mirrors app/static/js/curriculum.js's identical feature exactly,
+  // minus every sendEvent call -- this pilot collects no analytics, the
+  // same established scope every other WP7+ feature here already
+  // follows (see this file's own header comment).
+
+  const AIDS_ONBOARDING_PROMPT_HE = "נוסף עזר ראשון. לחצו על “עזרים” ופתחו את העמוד כדי לעיין בו.";
+  const AIDS_ONBOARDING_FOLLOWUP_HE =
+    "בהמשך הפרק יתווספו לכאן עזרים נוספים. תוכלו לפתוח אותם בכל שלב, גם בזמן שאלה.";
+
+  const aidsToggle = document.getElementById("lesson-aids-toggle");
+  const bootstrapAids = bootstrap.aids || { unlocked: [], onboarding: null };
+  let aidsPages = bootstrapAids.unlocked.slice();
+  let aidsOnboarding = bootstrapAids.onboarding;
+  let aidsOnboardingShownThisLoad = false;
+  let aidsPanelEls = null;
+  let aidsLastTrigger = null;
+  let aidsPageShownDuringThisOpen = false;
+
+  function aidById(id) {
+    return aidsPages.find(function (p) {
+      return p.id === id;
+    });
+  }
+
+  function refreshAidsToggle() {
+    if (!aidsToggle) return;
+    aidsToggle.hidden = aidsPages.length === 0;
+  }
+  refreshAidsToggle();
+
+  function buildAidsBoard(page) {
+    const wrap = document.createElement("div");
+    wrap.className = "aids-board-wrap";
+    const boardDiv = document.createElement("div");
+    boardDiv.className = "chess-board aids-board";
+    wrap.appendChild(boardDiv);
+    const B = window.ChessTutorBoard;
+    const squares = B.buildGrid(boardDiv, "דיאגרמה לעיון");
+    const boardMap = B.parseFenBoard(page.boardFen);
+    B.renderPieces(squares, boardMap);
+    Object.entries(squares).forEach(function (entry) {
+      entry[1].setAttribute("aria-label", B.squareAriaLabel(entry[0], boardMap));
+      entry[1].tabIndex = -1;
+    });
+    if (page.lastMove) {
+      const fromBtn = B.squareButton(squares, page.lastMove.from);
+      const toBtn = B.squareButton(squares, page.lastMove.to);
+      if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
+      if (toBtn) B.addCue(toBtn, "cue-lastmove");
+    }
+    return wrap;
+  }
+
+  function buildAidsPanel() {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop aids-backdrop";
+    backdrop.hidden = true;
+
+    const card = document.createElement("div");
+    card.className = "modal-card aids-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "aids-panel-title");
+
+    const headerRow = document.createElement("div");
+    headerRow.className = "aids-panel-header";
+    const title = document.createElement("h3");
+    title.id = "aids-panel-title";
+    title.textContent = "עזרים";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "secondary-button modal-close";
+    closeBtn.textContent = "סגירה";
+    headerRow.appendChild(title);
+    headerRow.appendChild(closeBtn);
+
+    const body = document.createElement("div");
+    body.className = "aids-panel-body";
+
+    card.appendChild(headerRow);
+    card.appendChild(body);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+
+    backdrop.addEventListener("click", function (event) {
+      if (event.target === backdrop) closeAidsPanel();
+    });
+    closeBtn.addEventListener("click", closeAidsPanel);
+
+    return { backdrop: backdrop, body: body, closeBtn: closeBtn };
+  }
+
+  function renderAidsIndex() {
+    aidsPanelEls.body.innerHTML = "";
+    const list = document.createElement("div");
+    list.className = "aids-index";
+    let lastSub = null;
+    aidsPages.forEach(function (page) {
+      if (page.subchapterTitleHe !== lastSub) {
+        const h = document.createElement("p");
+        h.className = "aids-subchapter-title";
+        h.textContent = page.subchapterTitleHe || "";
+        list.appendChild(h);
+        lastSub = page.subchapterTitleHe;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "aids-index-item";
+      btn.textContent = page.titleHe;
+      btn.addEventListener("click", function () {
+        openAidsPage(page.id);
+      });
+      list.appendChild(btn);
+    });
+    aidsPanelEls.body.appendChild(list);
+  }
+
+  function renderAidsPage(page) {
+    aidsPanelEls.body.innerHTML = "";
+
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "secondary-button aids-back";
+    backBtn.textContent = "חזרה לאינדקס";
+    backBtn.addEventListener("click", renderAidsIndex);
+    aidsPanelEls.body.appendChild(backBtn);
+
+    const title = document.createElement("h4");
+    title.className = "aids-page-title";
+    title.textContent = page.titleHe;
+    aidsPanelEls.body.appendChild(title);
+
+    if (page.kind === "board") {
+      aidsPanelEls.body.appendChild(buildAidsBoard(page));
+      const explanation = document.createElement("p");
+      explanation.className = "aids-page-explanation";
+      explanation.innerHTML = window.ChessNotation.wrapLtrTokens(page.explanationHe);
+      aidsPanelEls.body.appendChild(explanation);
+    } else if (page.kind === "material_table") {
+      aidsPanelEls.body.appendChild(buildMaterialTable(page.materialTable));
+      const note = document.createElement("p");
+      note.className = "aids-page-explanation";
+      note.textContent = page.noteHe;
+      aidsPanelEls.body.appendChild(note);
+    }
+
+    const compulsory = aidsOnboarding === "prompted";
+    if (compulsory && !aidsPageShownDuringThisOpen) {
+      postLesson("/session/" + num + "/lesson/aids/onboarding/advance", {}).then(function (result) {
+        if (result.json && result.json.onboarding) aidsOnboarding = result.json.onboarding;
+      });
+    }
+    aidsPageShownDuringThisOpen = true;
+  }
+
+  function openAidsPage(aidId) {
+    const page = aidById(aidId);
+    if (page) renderAidsPage(page);
+  }
+
+  function openAidsPanel() {
+    if (!aidsPanelEls) aidsPanelEls = buildAidsPanel();
+    aidsLastTrigger = document.activeElement;
+    aidsPageShownDuringThisOpen = false;
+    renderAidsIndex();
+    aidsPanelEls.backdrop.hidden = false;
+    aidsPanelEls.closeBtn.focus();
+    document.addEventListener("keydown", onAidsKeydown, true);
+  }
+
+  function closeAidsPanel() {
+    if (!aidsPanelEls || aidsPanelEls.backdrop.hidden) return;
+    aidsPanelEls.backdrop.hidden = true;
+    document.removeEventListener("keydown", onAidsKeydown, true);
+    if (aidsLastTrigger && typeof aidsLastTrigger.focus === "function") aidsLastTrigger.focus();
+
+    if (aidsOnboarding === "acknowledged") {
+      postLesson("/session/" + num + "/lesson/aids/onboarding/advance", {}).then(function (result) {
+        if (result.json && result.json.onboarding) aidsOnboarding = result.json.onboarding;
+      });
+      const speech = document.querySelector(".bishop-speech");
+      if (speech) speech.innerHTML = window.ChessNotation.wrapLtrTokens(AIDS_ONBOARDING_FOLLOWUP_HE);
+    }
+  }
+
+  function onAidsKeydown(event) {
+    if (event.key === "Escape") closeAidsPanel();
+  }
+
+  if (aidsToggle) {
+    aidsToggle.addEventListener("click", function () {
+      if (aidsPanelEls && !aidsPanelEls.backdrop.hidden) {
+        closeAidsPanel();
+      } else {
+        openAidsPanel();
+      }
+    });
+  }
+
+  function registerAidUnlock(stepName, cardIndex) {
+    postLesson("/session/" + num + "/lesson/aids/unlock", { step: stepName, card_index: cardIndex }).then(
+      function (result) {
+        if (!result.json || !result.json.applied || !result.json.page) return;
+        if (aidById(result.json.page.id)) return;
+        aidsPages.push(result.json.page);
+        refreshAidsToggle();
+        if (result.json.onboarding) aidsOnboarding = result.json.onboarding;
+        maybeShowAidsOnboardingPrompt();
+      }
+    );
+  }
+
+  function maybeShowAidsOnboardingPrompt() {
+    if (aidsOnboarding !== "prompted" || aidsOnboardingShownThisLoad) return;
+    aidsOnboardingShownThisLoad = true;
+    const speech = document.querySelector(".bishop-speech");
+    if (speech) speech.innerHTML = window.ChessNotation.wrapLtrTokens(AIDS_ONBOARDING_PROMPT_HE);
+  }
+
+  // --- WP9C item 11: online tester navigation (this static pilot only --
+  // the private lab app's own curriculum.js carries none of this code). ---
+
+  const testerMeta = bootstrap.tester || null;
+  let testerFiveCount = 0;
+  let testerPanelEls = null;
+  let testerLastTrigger = null;
+
+  function testerSubchapterIndex(id) {
+    return testerMeta.subchapters.findIndex(function (s) {
+      return s.id === id;
+    });
+  }
+
+  function jumpTo(targetStep) {
+    postLesson("/session/" + num + "/lesson/tester/jump", { step: targetStep }).then(function (result) {
+      if (result.json && result.json.applied) location.reload();
+    });
+  }
+
+  function buildTesterPanel() {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop aids-backdrop";
+    backdrop.hidden = true;
+
+    const card = document.createElement("div");
+    card.className = "modal-card aids-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "tester-panel-title");
+
+    const headerRow = document.createElement("div");
+    headerRow.className = "aids-panel-header";
+    const title = document.createElement("h3");
+    title.id = "tester-panel-title";
+    title.textContent = "תפריט בודק";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "secondary-button modal-close";
+    closeBtn.textContent = "סגירה";
+    headerRow.appendChild(title);
+    headerRow.appendChild(closeBtn);
+
+    const body = document.createElement("div");
+    body.className = "aids-panel-body";
+
+    card.appendChild(headerRow);
+    card.appendChild(body);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+
+    backdrop.addEventListener("click", function (event) {
+      if (event.target === backdrop) closeTesterMenu();
+    });
+    closeBtn.addEventListener("click", closeTesterMenu);
+
+    return { backdrop: backdrop, body: body, closeBtn: closeBtn };
+  }
+
+  function renderTesterMenu() {
+    testerPanelEls.body.innerHTML = "";
+    const currentIdx = testerSubchapterIndex(testerMeta.currentSubchapterId);
+    const current = testerMeta.subchapters[currentIdx];
+
+    const currentLine = document.createElement("p");
+    currentLine.className = "aids-page-explanation";
+    currentLine.textContent = "פרק נוכחי: " + (current ? current.titleHe : "--");
+    testerPanelEls.body.appendChild(currentLine);
+
+    const navRow = document.createElement("div");
+    navRow.className = "pager-nav";
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "secondary-button";
+    prevBtn.textContent = "הקודם";
+    prevBtn.disabled = currentIdx <= 0;
+    prevBtn.addEventListener("click", function () {
+      jumpTo(testerMeta.subchapters[currentIdx - 1].firstStep);
+    });
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "secondary-button";
+    nextBtn.textContent = "הבא";
+    nextBtn.disabled = currentIdx === -1 || currentIdx >= testerMeta.subchapters.length - 1;
+    nextBtn.addEventListener("click", function () {
+      jumpTo(testerMeta.subchapters[currentIdx + 1].firstStep);
+    });
+    navRow.appendChild(prevBtn);
+    navRow.appendChild(nextBtn);
+    testerPanelEls.body.appendChild(navRow);
+
+    const subHeading = document.createElement("p");
+    subHeading.className = "aids-subchapter-title";
+    subHeading.textContent = "תתי-פרקים";
+    testerPanelEls.body.appendChild(subHeading);
+    const subList = document.createElement("div");
+    subList.className = "aids-index";
+    testerMeta.subchapters.forEach(function (sub, idx) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "aids-index-item";
+      btn.textContent = sub.titleHe + (idx === currentIdx ? " (נוכחי)" : "");
+      btn.addEventListener("click", function () {
+        jumpTo(sub.firstStep);
+      });
+      subList.appendChild(btn);
+    });
+    testerPanelEls.body.appendChild(subList);
+
+    const exHeading = document.createElement("p");
+    exHeading.className = "aids-subchapter-title";
+    exHeading.textContent = "תרגילים ספציפיים";
+    testerPanelEls.body.appendChild(exHeading);
+    const exList = document.createElement("div");
+    exList.className = "aids-index";
+    testerMeta.exercises.forEach(function (ex) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "aids-index-item";
+      btn.textContent = ex.titleHe;
+      btn.addEventListener("click", function () {
+        jumpTo(ex.step);
+      });
+      exList.appendChild(btn);
+    });
+    testerPanelEls.body.appendChild(exList);
+  }
+
+  function openTesterMenu() {
+    if (!testerMeta) return;
+    if (!testerPanelEls) testerPanelEls = buildTesterPanel();
+    testerLastTrigger = document.activeElement;
+    renderTesterMenu();
+    testerPanelEls.backdrop.hidden = false;
+    testerPanelEls.closeBtn.focus();
+    document.addEventListener("keydown", onTesterKeydown, true);
+  }
+
+  function closeTesterMenu() {
+    if (!testerPanelEls || testerPanelEls.backdrop.hidden) return;
+    testerPanelEls.backdrop.hidden = true;
+    document.removeEventListener("keydown", onTesterKeydown, true);
+    if (testerLastTrigger && typeof testerLastTrigger.focus === "function") testerLastTrigger.focus();
+  }
+
+  function onTesterKeydown(event) {
+    if (event.key === "Escape") closeTesterMenu();
+  }
+
+  // WP9C item 11: five distinct, consecutive "5" key presses -- a held
+  // key's own repeat events don't count (`event.repeat`), a modified
+  // shortcut (Ctrl/Meta/Alt+5) is skipped the same way, and neither
+  // resets the running count; any other *distinct* key does. No time
+  // limit between presses. Entirely inert while focus is in a text
+  // input, textarea, or editable content (there is none on these
+  // lesson screens today, but this guards against one being added
+  // later without this listener needing to change).
+  function onGlobalKeydownForTester(event) {
+    const target = event.target;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+      return;
+    }
+    if (event.repeat) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "5" || event.code === "Numpad5") {
+      testerFiveCount += 1;
+      if (testerFiveCount >= 5) {
+        testerFiveCount = 0;
+        openTesterMenu();
+      }
+    } else {
+      testerFiveCount = 0;
+    }
+  }
+
+  if (testerMeta) {
+    document.addEventListener("keydown", onGlobalKeydownForTester);
+  }
+
   // --- Shared scaffolding ----------------------------------------------
 
   function fitBoardSquare(colEl, wrapEl) {
@@ -317,6 +716,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
   // each piece's existing SVG and a row of small decorative pips are
   // purely illustrative (aria-hidden) so assistive technology reads each
   // piece's name and value exactly once, not three times over.
+  //
+  // WP9A item 6: the `<td>` itself keeps native table-cell display (a
+  // previous version set `display: flex` directly on the cell, which
+  // overrides its table-cell box and breaks row alignment between the
+  // two columns -- see css/board.css). Icon/text and value/pips
+  // alignment is done by an inner inline-flex wrapper instead.
   function buildMaterialTable(rows) {
     const table = document.createElement("table");
     table.className = "material-table";
@@ -339,18 +744,23 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
       const pieceCell = document.createElement("td");
       pieceCell.className = "material-piece-cell";
+      const pieceInner = document.createElement("span");
+      pieceInner.className = "material-piece-inner";
       const icon = document.createElement("img");
       icon.src = assetUrl("../img/pieces/w" + row.piece + ".svg");
       icon.alt = "";
       icon.setAttribute("aria-hidden", "true");
       icon.className = "material-piece-icon";
-      pieceCell.appendChild(icon);
-      pieceCell.appendChild(document.createTextNode(row.label_he));
+      pieceInner.appendChild(icon);
+      pieceInner.appendChild(document.createTextNode(row.label_he));
+      pieceCell.appendChild(pieceInner);
       tr.appendChild(pieceCell);
 
       const valueCell = document.createElement("td");
       valueCell.className = "material-value-cell";
-      valueCell.appendChild(document.createTextNode(String(row.value)));
+      const valueInner = document.createElement("span");
+      valueInner.className = "material-value-inner";
+      valueInner.appendChild(document.createTextNode(String(row.value)));
       const pips = document.createElement("span");
       pips.className = "material-pips";
       pips.setAttribute("aria-hidden", "true");
@@ -359,7 +769,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
         pip.className = "material-pip";
         pips.appendChild(pip);
       }
-      valueCell.appendChild(pips);
+      valueInner.appendChild(pips);
+      valueCell.appendChild(valueInner);
       tr.appendChild(valueCell);
 
       tbody.appendChild(tr);
@@ -446,6 +857,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const pager = buildPager(content.cardsHe, {
       startAtLast: viewed,
       onCardChange: function (idx) {
+        registerAidUnlock(step, idx);
         if (!content.demoSquare) return;
         if (idx === content.demoSquareCardIndex) showDemoMark(content.demoSquare);
         else clearDemoMark();
@@ -470,7 +882,33 @@ import { postLesson as localPostLesson } from "./local_api.js";
       built.panel.appendChild(buildMaterialTable(content.materialTable));
     }
 
-    built.panel.appendChild(pager);
+    // WP9A item 10: the pager sits above the bishop's bubble, in a
+    // stable top band of the panel -- its position never depends on
+    // what else the step renders below it (a table, a hint, a bottom
+    // action).
+    built.panel.insertBefore(pager, built.bishop);
+
+    // WP9A item 9: an intro step can promise a hint with no board task
+    // of its own (e.g. the playable finish's "if you get stuck, a hint
+    // is available") -- shown the same way a drill/play_task's hint
+    // already is: present for the whole step, not toggled per-card.
+    if (content.hintHe) {
+      const hintBtn = document.createElement("button");
+      hintBtn.type = "button";
+      hintBtn.className = "secondary-button";
+      hintBtn.textContent = "רמז";
+      const hintText = document.createElement("p");
+      hintText.className = "lesson-hint-text";
+      hintText.hidden = true;
+      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      hintBtn.addEventListener("click", function () {
+        hintText.hidden = false;
+        hintBtn.disabled = true;
+      });
+      built.panel.appendChild(hintBtn);
+      built.panel.appendChild(hintText);
+    }
+
     built.panel.appendChild(taskFeedback);
     built.panel.appendChild(actions);
 
@@ -572,7 +1010,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
     pager.setSpeak(function (text) {
       built.bishop.say(text);
     });
-    built.panel.appendChild(pager);
+    // WP9A item 10: see renderIntro's identical comment.
+    built.panel.insertBefore(pager, built.bishop);
 
     const hintBtn = document.createElement("button");
     hintBtn.type = "button";
@@ -902,11 +1341,26 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const alreadyUnlocked = !!content.viewed || hasProgress;
     let viewedSent = !!content.viewed;
     let locked = terminal ? true : !alreadyUnlocked;
+    // WP9A item 2: the play_task counterpart of a drill's own preview
+    // card (WP8A request 1) -- while `locked` and the pager is showing
+    // the declared preview card, selecting the piece still works (see
+    // `activate()` below), but a destination click is a no-op.
+    let previewOnly = false;
 
     const pager = buildPager(content.cardsHe, {
       startAtLast: alreadyUnlocked,
+      onCardChange: function (idx) {
+        registerAidUnlock(step, idx);
+        if (alreadyUnlocked || terminal) return;
+        if (content.previewCardIndex !== undefined && content.previewCardIndex !== null) {
+          previewOnly = idx === content.previewCardIndex;
+        }
+      },
       onLastReached: function () {
-        if (!terminal) locked = false;
+        if (!terminal) {
+          locked = false;
+          previewOnly = false;
+        }
         if (!viewedSent) {
           viewedSent = true;
           markViewed(step);
@@ -916,7 +1370,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
     pager.setSpeak(function (text) {
       built.bishop.say(text);
     });
-    built.panel.appendChild(pager);
+    // WP9A item 10: see renderIntro's identical comment.
+    built.panel.insertBefore(pager, built.bishop);
 
     let hintBtn = null;
     if (content.hintHe) {
@@ -1109,7 +1564,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     }
 
     async function activate(square) {
-      if (gameOver || locked) return;
+      // WP9A item 2: on the preview card, selection still works (below)
+      // but `locked` stays true until the final card.
+      if (gameOver || (locked && !previewOnly)) return;
       const boardMap = B.parseFenBoard(fen);
       const turn = B.sideToMove(fen);
       const piece = boardMap[square];
@@ -1127,6 +1584,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
         return;
       }
       if (destinations[square]) {
+        // WP9A item 2: a destination click on the preview card leaves
+        // the piece in place and creates no move, illegal-attempt, or
+        // retry record.
+        if (previewOnly) return;
         if (destinations[square].promotion) {
           B.openPromotionModal(turn, function (code) {
             submitMove(square, code);
@@ -1179,4 +1640,5 @@ import { postLesson as localPostLesson } from "./local_api.js";
     p.textContent = "תוכן הפרק אינו זמין בגרסה זו.";
     root.appendChild(p);
   }
+  maybeShowAidsOnboardingPrompt();
 })();

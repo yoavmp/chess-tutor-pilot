@@ -549,6 +549,106 @@
   background: #eaf2fb;
 }
 
+.aids-toggle {
+  flex: 0 0 auto;
+}
+
+/* WP9B: progressive Hebrew reference pages (עזרים) -- a modal overlay
+   reusing the existing .modal-backdrop/.modal-card pattern, wider than
+   the promotion/notation popups to comfortably fit a board or table. */
+.aids-card {
+  max-width: 480px;
+  direction: rtl;
+  text-align: right;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+.aids-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+.aids-panel-header h3 {
+  margin: 0;
+}
+
+.aids-index {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aids-subchapter-title {
+  margin: 14px 0 2px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #4a4944;
+}
+
+.aids-subchapter-title:first-child {
+  margin-top: 0;
+}
+
+.aids-index-item {
+  text-align: right;
+  background: var(--card-bg);
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 1rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.aids-index-item:hover,
+.aids-index-item:focus-visible {
+  border-color: var(--focus);
+  outline: none;
+}
+
+.aids-back {
+  margin: 0 0 12px;
+}
+
+.aids-page-title {
+  margin: 0 0 10px;
+}
+
+.aids-board-wrap {
+  width: min(320px, 100%);
+  aspect-ratio: 1;
+  margin: 0 auto 14px;
+}
+
+.aids-board-wrap .chess-board {
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  width: 100%;
+  height: 100%;
+}
+
+.aids-page-explanation {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.aids-card .material-table {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 480px) {
+  .aids-card {
+    max-width: none;
+  }
+  .aids-board-wrap {
+    width: 100%;
+  }
+}
+
 .lesson-root {
   flex: 1 1 auto;
   min-height: 0;
@@ -684,8 +784,19 @@
   color: #4a4944;
 }
 
-.material-piece-cell {
-  display: flex;
+/* WP9A item 6: the `<td>` itself keeps its native table-cell display --
+   setting `display: flex` directly on a table cell overrides that
+   table-cell box, which is what broke row alignment between the two
+   columns (the piece/value rows no longer lined up). Icon/text and
+   value/pips alignment instead comes from an inner inline-flex
+   wrapper, which does not affect the cell's own table layout. */
+.material-piece-cell,
+.material-value-cell {
+  vertical-align: middle;
+}
+
+.material-piece-inner {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
 }
@@ -698,11 +809,14 @@
 }
 
 .material-value-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   font-weight: 700;
   white-space: nowrap;
+}
+
+.material-value-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .material-pips {

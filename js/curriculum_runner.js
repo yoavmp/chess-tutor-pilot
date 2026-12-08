@@ -67,7 +67,7 @@ function seedPhaseState(step) {
       drill: de.newDrillState(config.piece, config.position, config.target, config.obstacles, {
         capturable: config.capturable,
         color: config.color || "white",
-        obstacleColor: config.obstacle_color,
+        obstacle_color: config.obstacle_color,
       }),
       run: 1,
       viewed: false,
@@ -106,15 +106,136 @@ function matchAcceptMove(accept, fromSq, toSq, promotion) {
   return false;
 }
 
+// --- WP9B: progressive Hebrew reference pages (עזרים) -------------------
+// Mirrors app/curriculum_runner.py's identically-named helpers exactly
+// -- see that module's own comments for the reasoning (why the
+// derivation alone is correct for everything except the one live,
+// mid-step-before-viewed case; why aid/onboarding state lives in its
+// own `state.aids`, never reseeded by a step transition).
+
+function subchapterOf(step) {
+  return cur.SUBCHAPTERS.find((sub) => sub.steps.includes(step)) || null;
+}
+
+function aidById(id) {
+  return cur.AIDS.find((aid) => aid.id === id);
+}
+
+function deriveUnlockedAidIds(step, phase, storedUnlocked) {
+  const currentIdx = cur.STEP_ORDER.indexOf(step);
+  const unlocked = new Set(storedUnlocked || []);
+  cur.AIDS.forEach((aid) => {
+    if (unlocked.has(aid.id)) return;
+    const unlockIdx = cur.STEP_ORDER.indexOf(aid.unlock_step);
+    if (unlockIdx < currentIdx || (unlockIdx === currentIdx && phase.viewed)) {
+      unlocked.add(aid.id);
+    }
+  });
+  return cur.AIDS.filter((aid) => unlocked.has(aid.id)).map((aid) => aid.id);
+}
+
+function sideToMoveHe(fen) {
+  return fen.split(" ")[1] === "w" ? "לבן" : "שחור";
+}
+
+function aidContent(aidId) {
+  // Derived from each aid's own declared `unlock_step` (cur.AIDS),
+  // never a second, hand-copied step name -- a future rename/reorder
+  // of the AIDS catalog cannot drift from which step it actually reads.
+  const config = cur.STEPS[aidById(aidId).unlock_step];
+  if (aidId === "mate") {
+    const fen = config.board_fen;
+    return {
+      kind: "board",
+      boardFen: fen,
+      explanationHe: `תורו של ה${sideToMoveHe(fen)}. ` + config.cards_he.slice(2, 4).join(" "),
+    };
+  }
+  if (aidId === "stalemate") {
+    const fen = config.board_fen;
+    return {
+      kind: "board",
+      boardFen: fen,
+      explanationHe: `תורו של ה${sideToMoveHe(fen)}. ` + config.cards_he.slice(1, 3).join(" "),
+    };
+  }
+  if (aidId === "en_passant") {
+    return {
+      kind: "board",
+      boardFen: seededPlayFen(config),
+      lastMove: preMovesLastMove(config),
+      explanationHe: config.cards_he.slice(0, 2).join(" "),
+    };
+  }
+  if (aidId === "material") {
+    return {
+      kind: "material_table",
+      materialTable: config.material_table,
+      noteHe: "הערכים משוערים בלבד -- מצב הלוח הספציפי קובע אם כדאי להכות או להימנע.",
+    };
+  }
+  throw new Error(`unknown aid id ${aidId}`);
+}
+
+function buildAidsPayload(step, phase) {
+  const aidsState = state.aids || {};
+  const unlockedIds = deriveUnlockedAidIds(step, phase, aidsState.unlocked || []);
+  const pages = unlockedIds.map((aidId) => {
+    const aid = aidById(aidId);
+    const sub = subchapterOf(aid.unlock_step);
+    return {
+      id: aidId,
+      titleHe: aid.title_he,
+      subchapterTitleHe: sub ? sub.title_he : null,
+      ...aidContent(aidId),
+    };
+  });
+  return {
+    unlocked: pages,
+    onboarding: unlockedIds.length ? aidsState.onboarding || null : null,
+  };
+}
+
 function freshState() {
   const firstStep = cur.STEP_ORDER[0];
-  return { step: firstStep, phase: seedPhaseState(firstStep), reflections: {}, finished: false };
+  return { step: firstStep, phase: seedPhaseState(firstStep), reflections: {}, finished: false, aids: {} };
+}
+
+// WP9A item 1: "normalize old and current saved drill shapes" -- a
+// session already mid-drill when this fix ships has a persisted
+// `phase.drill` in the pre-fix camelCase shape (`legalMoves`,
+// `illegalAttempts`, `obstacleColor`). Migrate it to the current
+// snake_case shape on load; a state already in the current shape is
+// returned unchanged (every snake_case key is already present, so
+// every `=== undefined` check below is false).
+function normalizeLegacyDrillState(drillState) {
+  if (!drillState) return drillState;
+  const normalized = { ...drillState };
+  if (normalized.legal_moves === undefined && normalized.legalMoves !== undefined) {
+    normalized.legal_moves = normalized.legalMoves;
+  }
+  if (normalized.illegal_attempts === undefined && normalized.illegalAttempts !== undefined) {
+    normalized.illegal_attempts = normalized.illegalAttempts;
+  }
+  if (normalized.obstacle_color === undefined && normalized.obstacleColor !== undefined) {
+    normalized.obstacle_color = normalized.obstacleColor;
+  }
+  delete normalized.legalMoves;
+  delete normalized.illegalAttempts;
+  delete normalized.obstacleColor;
+  return normalized;
 }
 
 function loadState() {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.phase && parsed.phase.drill) {
+        parsed.phase = { ...parsed.phase, drill: normalizeLegacyDrillState(parsed.phase.drill) };
+      }
+      return parsed;
+    }
   } catch {
     // Private browsing / storage blocked: play continues for this one
     // page view, just starting over each reload.
@@ -166,6 +287,20 @@ export function buildBootstrap() {
     return payload;
   }
 
+  // WP9B: computed once, generically, independent of `kind`.
+  payload.aids = buildAidsPayload(baseStep, phase);
+
+  // WP9C item 11: the tester menu's own static catalog -- subchapter
+  // titles/first steps and the named exercise shortcuts -- plus which
+  // subchapter the learner is in right now. Pilot-only data; the
+  // private lab app's bootstrap carries none of this.
+  const currentSub = subchapterOf(baseStep);
+  payload.tester = {
+    currentSubchapterId: currentSub ? currentSub.id : null,
+    subchapters: cur.SUBCHAPTERS.map((sub) => ({ id: sub.id, titleHe: sub.title_he, firstStep: sub.steps[0] })),
+    exercises: cur.TESTER_EXERCISES.map((ex) => ({ id: ex.id, titleHe: ex.title_he, step: ex.step })),
+  };
+
   const kind = config.kind;
   payload.kind = kind;
 
@@ -175,6 +310,10 @@ export function buildBootstrap() {
       boardFen: config.board_fen,
       lastMove: config.last_move || null,
       viewed: Boolean(phase.viewed),
+      // WP9A item 9: an intro step can promise a hint on its own cards
+      // with no board task of its own -- shown the same way a
+      // drill/play_task's hint already is.
+      hintHe: config.hint_he || null,
     };
     if ("find_square" in config) {
       content.found = Boolean((phase.intro || {}).found);
@@ -273,6 +412,9 @@ export function buildBootstrap() {
       terminalMessageHe: terminal ? terminalMessageHe(config, terminal) : null,
       lastMove: playState.last_move || null,
       viewed: Boolean(phase.viewed),
+      // WP9A item 2: the play_task counterpart of a drill's own preview
+      // card (WP8A request 1).
+      previewCardIndex: config.preview_card_index !== undefined ? config.preview_card_index : null,
     };
   } else if (kind === "done") {
     payload.content = { messageHe: config.message_he, isSessionFinish: nextStepAfter(step) === null };
@@ -334,6 +476,54 @@ export function markViewed({ step }) {
     saveState();
   }
   return ok({ applied: true });
+}
+
+// WP9B: mirrors app/curriculum_runner.py's `aids_unlock` route exactly
+// -- see its own docstring. Returns the newly unlocked page's own
+// content inline so the client never needs a full bootstrap refetch.
+export function aidsUnlock({ step, card_index: cardIndex }) {
+  const current = state.step;
+  const base = reflectionBase(current);
+  const baseCurrent = base !== null ? base : current;
+  if (step !== baseCurrent) return ok({ applied: false });
+
+  const aidsState = state.aids || {};
+  const unlocked = [...(aidsState.unlocked || [])];
+  const match = cur.AIDS.find(
+    (aid) => aid.unlock_step === step && aid.unlock_card_index === cardIndex && !unlocked.includes(aid.id)
+  );
+  if (!match) return ok({ applied: false });
+
+  const firstEver = unlocked.length === 0;
+  unlocked.push(match.id);
+  const newAidsState = { ...aidsState, unlocked };
+  if (firstEver && !newAidsState.onboarding) newAidsState.onboarding = "prompted";
+  state.aids = newAidsState;
+  saveState();
+
+  const sub = subchapterOf(match.unlock_step);
+  const page = {
+    id: match.id,
+    titleHe: match.title_he,
+    subchapterTitleHe: sub ? sub.title_he : null,
+    ...aidContent(match.id),
+  };
+  return ok({ applied: true, page, onboarding: newAidsState.onboarding });
+}
+
+// WP9B: mirrors app/curriculum_runner.py's `aids_onboarding_advance`
+// route exactly -- see its own docstring.
+export function aidsOnboardingAdvance() {
+  const aidsState = state.aids || {};
+  const current = aidsState.onboarding;
+  let next;
+  if (current === "prompted") next = "acknowledged";
+  else if (current === "acknowledged") next = "done";
+  else return ok({ applied: false, onboarding: current || null });
+
+  state.aids = { ...aidsState, onboarding: next };
+  saveState();
+  return ok({ applied: true, onboarding: next });
 }
 
 export function findSquare({ square }) {
@@ -441,7 +631,7 @@ export function drillReset({ from_run: fromRun }) {
   const newDrill = de.newDrillState(config.piece, config.position, config.target, config.obstacles, {
     capturable: config.capturable,
     color: config.color || "white",
-    obstacleColor: config.obstacle_color,
+    obstacle_color: config.obstacle_color,
   });
   state.phase = { ...state.phase, drill: newDrill, run: newRun };
   saveState();
@@ -667,6 +857,43 @@ export function finishSession() {
   state.finished = true;
   saveState();
   return ok({ applied: true });
+}
+
+// --- WP9C item 11: the online tester menu -- exclusively this static
+// pilot, never the private lab app (see that course's own
+// curriculum.js, which carries none of this). ---------------------------
+
+// WP9C: a jump initializes a playable, coherent checkpoint at the named
+// step using the exact same seeding every ordinary transition already
+// uses (`seedPhaseState`) -- no fabricated completion, responses, or
+// events (there are none to fabricate: this pilot logs none at all).
+// aids/onboarding are *replaced*, not merged -- "the previous
+// subchapter can be selected again" and "reproduce an earlier learner
+// experience" both mean a backward jump must reset forward progress
+// exactly as if arriving fresh, not accumulate it. Any aid whose own
+// unlock point is strictly before the destination is instantly
+// available (`deriveUnlockedAidIds`'s existing rule, computed eagerly
+// here instead of lazily at bootstrap time); the destination's *own*
+// aid, if any, unlocks on its normal teaching card exactly like
+// ordinary play, the moment the learner actually reaches it. Onboarding
+// is decided consistently with that: nothing to onboard if nothing is
+// unlocked yet, and already "done" (no belated first-use nudge) if one
+// or more aids are already unlocked by the jump itself.
+export function testerJump({ step }) {
+  if (typeof step !== "string" || !cur.STEP_ORDER.includes(step)) {
+    return bad("unknown step");
+  }
+  const phase = seedPhaseState(step);
+  const unlocked = deriveUnlockedAidIds(step, phase, []);
+  state = {
+    step,
+    phase,
+    reflections: {},
+    finished: false,
+    aids: { unlocked, onboarding: unlocked.length ? "done" : null },
+  };
+  saveState();
+  return ok({ applied: true, step });
 }
 
 // --- Board-preview helpers (the two /preview/api/* endpoints curriculum.js

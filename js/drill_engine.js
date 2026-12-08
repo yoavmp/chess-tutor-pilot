@@ -117,8 +117,16 @@ export function applyMove(piece, position, destination, obstacles, options = {})
   return destination;
 }
 
+// WP9A item 1: every field here mirrors app/drill_engine.py's own state
+// dict exactly, snake_case included -- board.js (shared, unchanged
+// logic in both the private app and this pilot) reads `obstacle_color`,
+// and curriculum.js's `hasProgress` fallback reads `illegal_attempts`.
+// A prior version of this port used JS-idiomatic camelCase for these
+// three fields instead, which is what produced the mismatch ("a white
+// blocker renders black" -- board.js's `state.obstacle_color` read
+// nothing from a state that only ever set `state.obstacleColor`).
 export function newDrillState(piece, position, target, obstacles, options = {}) {
-  let { capturable = [], color = "white", obstacleColor = null } = options;
+  let { capturable = [], color = "white", obstacle_color: obstacleColor = null } = options;
   piece = piece.toUpperCase();
   obstacles = [...(obstacles || [])];
   capturable = [...(capturable || [])];
@@ -139,13 +147,13 @@ export function newDrillState(piece, position, target, obstacles, options = {}) 
     obstacles,
     capturable,
     color,
-    legalMoves: 0,
-    illegalAttempts: 0,
+    legal_moves: 0,
+    illegal_attempts: 0,
     reached: false,
     history: [position],
   };
   if (obstacleColor !== null) {
-    state.obstacleColor = obstacleColor;
+    state.obstacle_color = obstacleColor;
   }
   return state;
 }
@@ -168,7 +176,7 @@ export function attemptMove(state, destination) {
   const destinations = destinationsForState(state, origin);
 
   if (!destinations.includes(destination)) {
-    const newState = { ...state, illegalAttempts: state.illegalAttempts + 1 };
+    const newState = { ...state, illegal_attempts: state.illegal_attempts + 1 };
     return [newState, [{ type: "illegal_attempt", piece: state.piece, from: origin, to: destination }]];
   }
 
@@ -176,7 +184,7 @@ export function attemptMove(state, destination) {
   const newState = {
     ...state,
     position: destination,
-    legalMoves: state.legalMoves + 1,
+    legal_moves: state.legal_moves + 1,
     reached: state.reached || reached,
     history: [...state.history, destination],
   };

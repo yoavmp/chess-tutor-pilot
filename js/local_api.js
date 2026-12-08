@@ -19,6 +19,9 @@ const LESSON_HANDLERS = {
   retry: runner.retry,
   complete: runner.complete,
   finish_session: runner.finishSession,
+  "aids/unlock": runner.aidsUnlock,
+  "aids/onboarding/advance": runner.aidsOnboardingAdvance,
+  "tester/jump": runner.testerJump,
 };
 
 // /session/<num>/lesson/event (the analytics beacon) is deliberately
