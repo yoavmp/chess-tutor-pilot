@@ -63,6 +63,18 @@ import { postLesson as localPostLesson } from "./local_api.js";
     return false;
   }
 
+  // WP8A request 3: the one small checkpoint behind "the instructional
+  // sequence was viewed" -- called once, the first time a step's pager
+  // reaches its last card (including immediately, for a single-bubble
+  // step). Idempotent in curriculum_runner.js, so a stale/duplicate call
+  // is harmless; callers still keep their own local flag to avoid
+  // spamming it on every subsequent Back/Next visit to the last card.
+  function markViewed(stepName) {
+    postLesson("/session/" + num + "/lesson/viewed", { step: stepName }).then(function (result) {
+      handledStale(result);
+    });
+  }
+
   // --- Mute control + local sound cues --------------------------------
 
   const MUTE_KEY = "chessTutorMuted";
@@ -175,6 +187,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
     wrap.say = function (text) {
       speech.innerHTML = text ? window.ChessNotation.wrapLtrTokens(text) : "";
     };
+    // WP8B request 5: the bishop's own bubble is the single review
+    // message for a scored reflection -- a muted green fill/border when
+    // both parts are correct, the default neutral one otherwise. Color
+    // is supplementary to the (unchanged) explanatory text, never the
+    // only signal.
+    wrap.setTone = function (tone) {
+      bubble.classList.toggle("is-correct", tone === "correct");
+    };
     return wrap;
   }
 
@@ -205,7 +225,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     function render() {
       if (speak) speak(cardsHe[idx]);
-      indicator.textContent = cardsHe.length > 1 ? idx + 1 + " / " + cardsHe.length : "";
+      // WP8A request 8: the whole current/total string is one isolated
+      // LTR element inside the Hebrew pager (current first, total
+      // second, no spaces) so it always reads left-to-right regardless
+      // of the surrounding RTL panel.
+      indicator.innerHTML =
+        cardsHe.length > 1 ? '<bdi dir="ltr">' + (idx + 1) + "/" + cardsHe.length + "</bdi>" : "";
       prevBtn.disabled = idx === 0;
       nextBtn.disabled = idx === cardsHe.length - 1;
       if (typeof opts.onCardChange === "function") {
@@ -288,6 +313,61 @@ import { postLesson as localPostLesson } from "./local_api.js";
     return actions;
   }
 
+  // WP8B request 7: a semantic, two-column Hebrew piece-value table --
+  // each piece's existing SVG and a row of small decorative pips are
+  // purely illustrative (aria-hidden) so assistive technology reads each
+  // piece's name and value exactly once, not three times over.
+  function buildMaterialTable(rows) {
+    const table = document.createElement("table");
+    table.className = "material-table";
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    const pieceHeader = document.createElement("th");
+    pieceHeader.scope = "col";
+    pieceHeader.textContent = "כלי";
+    const valueHeader = document.createElement("th");
+    valueHeader.scope = "col";
+    valueHeader.textContent = "נקודות";
+    headRow.appendChild(pieceHeader);
+    headRow.appendChild(valueHeader);
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    rows.forEach(function (row) {
+      const tr = document.createElement("tr");
+
+      const pieceCell = document.createElement("td");
+      pieceCell.className = "material-piece-cell";
+      const icon = document.createElement("img");
+      icon.src = assetUrl("../img/pieces/w" + row.piece + ".svg");
+      icon.alt = "";
+      icon.setAttribute("aria-hidden", "true");
+      icon.className = "material-piece-icon";
+      pieceCell.appendChild(icon);
+      pieceCell.appendChild(document.createTextNode(row.label_he));
+      tr.appendChild(pieceCell);
+
+      const valueCell = document.createElement("td");
+      valueCell.className = "material-value-cell";
+      valueCell.appendChild(document.createTextNode(String(row.value)));
+      const pips = document.createElement("span");
+      pips.className = "material-pips";
+      pips.setAttribute("aria-hidden", "true");
+      for (let i = 0; i < row.value; i++) {
+        const pip = document.createElement("span");
+        pip.className = "material-pip";
+        pips.appendChild(pip);
+      }
+      valueCell.appendChild(pips);
+      tr.appendChild(valueCell);
+
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    return table;
+  }
+
   async function advanceOrShowError(panelEl, btn) {
     btn.disabled = true;
     const result = await postLesson("/session/" + num + "/lesson/advance", { from_step: step });
@@ -313,12 +393,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
         sideEl: built.sideEl,
         historyEl: built.historyEl,
         messageEl: built.messageEl,
+        lastMove: content.lastMove,
       }).lock();
     }
 
     const hasFindSquare = "found" in content;
     let alreadyFound = hasFindSquare && !!content.found;
-    let findUnlocked = !hasFindSquare || alreadyFound;
+    // WP8A request 3: "המשך לשלב הבא" additionally requires every
+    // required bubble to have been displayed, in order -- `content.found`
+    // alone (the old rule) let a find-square intro's button appear the
+    // instant it was correct, and a plain reading-only intro's button was
+    // never hidden at all. `alreadyFound` is kept as a defensive fallback
+    // for state that somehow has `found` without `viewed`.
+    let viewed = !!content.viewed || alreadyFound;
+    let viewedSent = viewed;
+    let findUnlocked = viewed;
 
     const taskFeedback = document.createElement("p");
     taskFeedback.className = "lesson-task-feedback";
@@ -328,7 +417,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const actions = lessonActions();
     const continueBtn = primaryButton("המשך לשלב הבא");
-    continueBtn.hidden = hasFindSquare && !alreadyFound;
+    function updateContinueVisibility() {
+      continueBtn.hidden = !viewed || (hasFindSquare && !alreadyFound);
+    }
+    updateContinueVisibility();
     continueBtn.addEventListener("click", function () {
       advanceOrShowError(built.panel, continueBtn);
     });
@@ -352,7 +444,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     }
 
     const pager = buildPager(content.cardsHe, {
-      startAtLast: alreadyFound,
+      startAtLast: viewed,
       onCardChange: function (idx) {
         if (!content.demoSquare) return;
         if (idx === content.demoSquareCardIndex) showDemoMark(content.demoSquare);
@@ -360,11 +452,23 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
       onLastReached: function () {
         findUnlocked = true;
+        viewed = true;
+        updateContinueVisibility();
+        if (!viewedSent) {
+          viewedSent = true;
+          markViewed(step);
+        }
       },
     });
     pager.setSpeak(function (text) {
       built.bishop.say(text);
     });
+
+    // WP8B request 7: directly beneath the bishop's speech, throughout
+    // the whole step (not toggled per-card like the demo mark above).
+    if (content.materialTable) {
+      built.panel.appendChild(buildMaterialTable(content.materialTable));
+    }
 
     built.panel.appendChild(pager);
     built.panel.appendChild(taskFeedback);
@@ -382,7 +486,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
           taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he);
           if (result.json.correct && !alreadyFound) {
             alreadyFound = true;
-            continueBtn.hidden = false;
+            updateContinueVisibility();
             const btn = built.boardDiv.querySelector('.square[data-square="' + square + '"]');
             if (btn) btn.classList.add("is-selected", "square-success-flash");
             if (content.foundSound) playSound(content.foundSound);
@@ -417,11 +521,20 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const hasProgress =
       content.state.history.length > 1 || content.state.illegal_attempts > 0 || content.state.reached;
+    // WP8A request 3: `content.viewed` (curriculum_runner.js's own small
+    // checkpoint) is the authoritative "already unlocked" signal --
+    // `hasProgress` is kept only as a defensive fallback. Once true, the
+    // drill starts fully playable and the pager jumps straight to the
+    // last card -- "a successful replay starts immediately on the
+    // playable card," and resuming never re-locks an already-unlocked
+    // exercise.
+    const alreadyUnlocked = !!content.viewed || hasProgress;
+    let viewedSent = !!content.viewed;
 
     // Built before the pager (not after, as in the upstream Flask app's
-    // original ordering): when `hasProgress` is true, `buildPager`'s own
-    // `setSpeak()` call below renders synchronously at the last card and
-    // fires `onLastReached` immediately -- a `const drillInstance`
+    // original ordering): when `alreadyUnlocked` is true, `buildPager`'s
+    // own `setSpeak()` call below renders synchronously at the last card
+    // and fires `onLastReached` immediately -- a `const drillInstance`
     // declared further down would still be in its temporal dead zone at
     // that point and throw. Harmless-looking reorder, no behavior change
     // otherwise: nothing here reads the pager or anything built after it.
@@ -434,12 +547,26 @@ import { postLesson as localPostLesson } from "./local_api.js";
         return { attempt_id: attemptId };
       },
     });
-    if (!hasProgress) drillInstance.lock();
+    if (!alreadyUnlocked) drillInstance.lock();
 
     const pager = buildPager(content.cardsHe, {
-      startAtLast: hasProgress,
+      startAtLast: alreadyUnlocked,
+      onCardChange: function (idx) {
+        // WP8A request 1: the card that explicitly invites inspecting
+        // legal moves unlocks selection-only preview immediately, before
+        // the drill becomes fully playable on the final card. Never
+        // downgrades an already-(preview-or-fully-)unlocked drill.
+        if (alreadyUnlocked) return;
+        if (content.previewCardIndex !== undefined && content.previewCardIndex !== null) {
+          if (idx === content.previewCardIndex) drillInstance.previewUnlock();
+        }
+      },
       onLastReached: function () {
         drillInstance.unlock();
+        if (!viewedSent) {
+          viewedSent = true;
+          markViewed(step);
+        }
       },
     });
     pager.setSpeak(function (text) {
@@ -532,6 +659,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       sideEl: built.sideEl,
       historyEl: built.historyEl,
       messageEl: built.messageEl,
+      lastMove: content.lastMove,
     }).lock();
     built.bishop.say(content.promptHe);
 
@@ -578,6 +706,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       sideEl: built.sideEl,
       historyEl: built.historyEl,
       messageEl: built.messageEl,
+      lastMove: content.lastMove,
     }).lock();
     built.bishop.say(content.promptHe);
 
@@ -585,7 +714,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
     chosenNote.className = "pilot-move-note";
     chosenNote.appendChild(document.createTextNode("הניחוש שנבחר: "));
     const targetSpan = document.createElement("span");
-    targetSpan.innerHTML = window.ChessNotation.wrapLtrTokens(String(content.chosenTarget));
+    // WP8B request 4: the resolved Hebrew label (curriculum_runner.js's
+    // own lookup against the original prediction options), not the
+    // internal ID -- falls back to the raw value only if somehow no
+    // label was resolved.
+    const chosenLabel =
+      content.chosenTargetLabel !== undefined && content.chosenTargetLabel !== null
+        ? content.chosenTargetLabel
+        : content.chosenTarget;
+    targetSpan.innerHTML = window.ChessNotation.wrapLtrTokens(String(chosenLabel));
     chosenNote.appendChild(targetSpan);
     built.panel.appendChild(chosenNote);
 
@@ -634,14 +771,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
     root.appendChild(built.layout);
     built.refitBoard();
 
-    const box = document.createElement("div");
-    box.className = "pilot-feedback-box" + (content.predictCorrect && content.explainCorrect ? " is-correct" : "");
-    box.setAttribute("role", "status");
-    const text = document.createElement("p");
-    text.innerHTML = window.ChessNotation.wrapLtrTokens(content.feedbackHe);
-    box.appendChild(text);
-    built.panel.appendChild(box);
+    // WP8B request 5: render and announce the review once, in the
+    // bishop's own speech bubble -- no separate, duplicate feedback box.
     built.bishop.say(content.feedbackHe);
+    built.bishop.setTone(content.predictCorrect && content.explainCorrect ? "correct" : "neutral");
 
     let justSubmittedFeedback = false;
     try {
@@ -659,6 +792,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       sideEl: built.sideEl,
       historyEl: built.historyEl,
       messageEl: built.messageEl,
+      lastMove: content.lastMove,
     }).lock();
 
     if (content.revealSan) {
@@ -762,12 +896,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
     let terminal = content.terminal || null;
     let gameOver = !!content.completed || !!terminal;
     const hasProgress = content.run > 1 || content.completed || !!terminal;
-    let locked = terminal ? true : !hasProgress;
+    // WP8A request 3: `content.viewed` is the authoritative "cards
+    // already read" signal -- `hasProgress` stays as a defensive
+    // fallback.
+    const alreadyUnlocked = !!content.viewed || hasProgress;
+    let viewedSent = !!content.viewed;
+    let locked = terminal ? true : !alreadyUnlocked;
 
     const pager = buildPager(content.cardsHe, {
-      startAtLast: hasProgress,
+      startAtLast: alreadyUnlocked,
       onLastReached: function () {
         if (!terminal) locked = false;
+        if (!viewedSent) {
+          viewedSent = true;
+          markViewed(step);
+        }
       },
     });
     pager.setSpeak(function (text) {

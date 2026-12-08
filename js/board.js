@@ -269,10 +269,30 @@ window.ChessTutorBoard = (function () {
     let gameOver = false;
     let focusSquare = "e1";
     let moveHistory = []; // [{san, explanation}], mirrors the history list in the DOM
+    // WP8A request 2: the actual last-made move's own origin/destination,
+    // shown as a tint behind the pieces -- set once at init for a
+    // read-only demonstration board (this module is never asked to
+    // change it in place; every caller that needs a different lastMove
+    // re-renders a fresh instance, e.g. curriculum.js's predict/explain/
+    // feedback pages, each its own full page load).
+    let lastMove = opts.lastMove || null;
 
     const squares = buildGrid(container, "לוח שחמט");
     render();
     setRovingFocus(squares, focusSquare);
+
+    function paintLastMove() {
+      Object.values(squares).forEach(function (btn) {
+        btn.querySelectorAll(".cue-lastmove").forEach(function (c) {
+          c.remove();
+        });
+      });
+      if (!lastMove) return;
+      const fromBtn = squareButton(squares, lastMove.from);
+      const toBtn = squareButton(squares, lastMove.to);
+      if (fromBtn) addCue(fromBtn, "cue-lastmove");
+      if (toBtn) addCue(toBtn, "cue-lastmove");
+    }
 
     function render() {
       const boardMap = parseFenBoard(fen);
@@ -282,6 +302,7 @@ window.ChessTutorBoard = (function () {
       });
       const turn = sideToMove(fen);
       sideEl.textContent = "תור " + COLOR_LABEL_HE[turn] + " (הלומד משחק ב" + COLOR_LABEL_HE[learnerColor] + ")";
+      paintLastMove();
     }
 
     function redrawCues(boardMap) {
@@ -293,6 +314,7 @@ window.ChessTutorBoard = (function () {
           addCue(btn, info.capture ? "cue-ring" : "cue-dot");
         });
       }
+      paintLastMove();
     }
 
     async function select(square) {
@@ -462,14 +484,29 @@ window.ChessTutorBoard = (function () {
       mode: "drill",
       listeners: [],
       locked: false,
+      // WP8A request 1: a third state between locked and fully playable
+      // -- selecting the one piece shows its real legal destinations
+      // (the same engine call as play), but activating a destination has
+      // no effect at all: no move, no illegal-attempt, no retry. Only
+      // `unlock()` (the final card) clears it; `previewUnlock()` never
+      // overrides an already-active `unlock()` (see curriculum.js, which
+      // never calls previewUnlock once a step is already fully unlocked).
+      previewOnly: false,
       onAction: function (cb) {
         instance.listeners.push(cb);
       },
       lock: function () {
         instance.locked = true;
+        instance.previewOnly = false;
       },
       unlock: function () {
         instance.locked = false;
+        instance.previewOnly = false;
+      },
+      previewUnlock: function () {
+        if (!instance.locked) return; // already fully (or preview-) unlocked -- never downgrade
+        instance.locked = false;
+        instance.previewOnly = true;
       },
     };
 
@@ -578,6 +615,11 @@ window.ChessTutorBoard = (function () {
         deselect();
         return;
       }
+      // WP8A request 1: on the preview card, activating a destination
+      // (mouse, tap or keyboard) leaves the piece in place and registers
+      // no move, error or retry -- the learner can only select the piece
+      // to see its cues, never actually play it, until the final card.
+      if (instance.previewOnly) return;
       // The drill has exactly one piece, so any other square is either a
       // legal destination or an illegal attempt -- the server (not a
       // client-side guess) decides which, via the same drill_engine

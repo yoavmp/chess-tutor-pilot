@@ -49,6 +49,17 @@ function seededPlayFen(config) {
   return fen;
 }
 
+// WP8A request 2: the last of a play_task's own `pre_moves` (e.g. the en
+// passant demo's preceding double push) is a genuine "last move" the
+// instant the task is (re)seeded -- shared by `seedPhaseState` (first
+// entry) and `playReset` (a manual retry).
+function preMovesLastMove(config) {
+  const preMoves = config.pre_moves || [];
+  if (!preMoves.length) return null;
+  const last = preMoves[preMoves.length - 1];
+  return { from: last.from, to: last.to };
+}
+
 function seedPhaseState(step) {
   const config = cur.STEPS[step];
   if (config.kind === "drill") {
@@ -59,10 +70,18 @@ function seedPhaseState(step) {
         obstacleColor: config.obstacle_color,
       }),
       run: 1,
+      viewed: false,
     };
   }
   if (config.kind === "play_task") {
-    return { play: { fen: seededPlayFen(config), completed: false }, run: 1 };
+    return {
+      play: { fen: seededPlayFen(config), completed: false, last_move: preMovesLastMove(config) },
+      run: 1,
+      viewed: false,
+    };
+  }
+  if (config.kind === "intro") {
+    return { viewed: false };
   }
   return {};
 }
@@ -151,7 +170,12 @@ export function buildBootstrap() {
   payload.kind = kind;
 
   if (kind === "intro") {
-    const content = { cardsHe: config.cards_he, boardFen: config.board_fen };
+    const content = {
+      cardsHe: config.cards_he,
+      boardFen: config.board_fen,
+      lastMove: config.last_move || null,
+      viewed: Boolean(phase.viewed),
+    };
     if ("find_square" in config) {
       content.found = Boolean((phase.intro || {}).found);
       content.findSquare = config.find_square;
@@ -163,6 +187,10 @@ export function buildBootstrap() {
       content.demoSquare = config.demo_square;
       content.demoSquareCardIndex = config.demo_square_card_index;
     }
+    // WP8B request 7: shown throughout the step, not per-card.
+    if ("material_table" in config) {
+      content.materialTable = config.material_table;
+    }
     payload.content = content;
   } else if (kind === "drill") {
     const drillState = phase.drill || seedPhaseState(step).drill;
@@ -171,20 +199,34 @@ export function buildBootstrap() {
       hintHe: config.hint_he,
       state: drillState,
       run: typeof phase.run === "number" ? phase.run : 1,
+      previewCardIndex: config.preview_card_index !== undefined ? config.preview_card_index : null,
+      viewed: Boolean(phase.viewed),
     };
   } else if (kind === "choice_reflection") {
     const reflection = state.reflections[baseStep] || {};
     const tryNumber = typeof reflection.tryNumber === "number" ? reflection.tryNumber : 1;
 
     if (step === baseStep) {
-      payload.content = { fen: config.fen, promptHe: config.prompt_a_he, options: config.options_a };
+      payload.content = {
+        fen: config.fen,
+        promptHe: config.prompt_a_he,
+        options: config.options_a,
+        lastMove: config.last_move || null,
+      };
     } else if (step === `${baseStep}${EXPLAIN_SUFFIX}`) {
+      const chosenTarget = "predictValue" in reflection ? reflection.predictValue : null;
+      // WP8B request 4: resolve the internal option ID against the
+      // original prediction options and display its Hebrew label -- the
+      // ID itself is kept (above) for scoring/saved choices.
+      const chosenTargetOpt = config.options_a.find((opt) => opt.id === chosenTarget);
       payload.content = {
         fen: config.fen,
         promptHe: config.prompt_b_he,
         options: config.options_b,
-        chosenTarget: "predictValue" in reflection ? reflection.predictValue : null,
+        chosenTarget,
+        chosenTargetLabel: chosenTargetOpt ? chosenTargetOpt.label_he : null,
         tryNumber,
+        lastMove: config.last_move || null,
       };
     } else {
       const predictCorrect = Boolean(reflection.predictCorrect);
@@ -210,6 +252,10 @@ export function buildBootstrap() {
         revealExplanationHe,
         tryNumber,
         isFinal: nextStepAfter(baseStep) === cur.STEP_DONE,
+        // WP8A request 2: once revealed, the feedback board shows the
+        // actual move that was just made (e.g. the en passant capture's
+        // e5/d6), not the pre-reveal last move.
+        lastMove: reveal || null,
       };
     }
   } else if (kind === "play_task") {
@@ -226,6 +272,7 @@ export function buildBootstrap() {
       terminal,
       terminalMessageHe: terminal ? terminalMessageHe(config, terminal) : null,
       lastMove: playState.last_move || null,
+      viewed: Boolean(phase.viewed),
     };
   } else if (kind === "done") {
     payload.content = { messageHe: config.message_he, isSessionFinish: nextStepAfter(step) === null };
@@ -245,6 +292,13 @@ export function advance({ from_step: fromStep }) {
     return bad("no such transition");
   }
 
+  // WP8A request 3: one progression rule, shared by the UI and this
+  // actual advance operation -- every required bubble must have been
+  // displayed, in order, before "המשך לשלב הבא" is honored, regardless
+  // of whether the step also has its own task.
+  if (["intro", "drill", "play_task"].includes(config.kind) && !state.phase.viewed) {
+    return bad("instructions not yet viewed");
+  }
   if (config.kind === "intro" && "find_square" in config) {
     if (!(state.phase.intro || {}).found) return bad("find the square first");
   }
@@ -262,6 +316,24 @@ export function advance({ from_step: fromStep }) {
   state.phase = seedPhaseState(newStep);
   saveState();
   return ok({ applied: true, step: newStep });
+}
+
+// WP8A request 3: the one small checkpoint `advance()` relies on -- set
+// once, idempotently, the first time the pager's own client-side
+// `onLastReached` fires for the *current* step. A stale/mismatched
+// `step` (the learner has already moved on) is a harmless no-op.
+export function markViewed({ step }) {
+  const current = state.step;
+  if (step !== current) return ok({ applied: false, step: current });
+  const config = cur.STEPS[current];
+  if (!config || !["intro", "drill", "play_task"].includes(config.kind)) {
+    return ok({ applied: false, step: current });
+  }
+  if (!state.phase.viewed) {
+    state.phase = { ...state.phase, viewed: true };
+    saveState();
+  }
+  return ok({ applied: true });
 }
 
 export function findSquare({ square }) {
@@ -499,7 +571,14 @@ export function playReset({ from_run: fromRun }) {
 
   const newRun = currentRun + 1;
   const newFen = seededPlayFen(config);
-  state.phase = { ...state.phase, play: { fen: newFen, completed: false }, run: newRun };
+  // WP8A request 2: re-derive the seeded last-move tint (if any) the
+  // same way a fresh entry would, so a reset en passant demo still
+  // shows the preceding double push.
+  state.phase = {
+    ...state.phase,
+    play: { fen: newFen, completed: false, last_move: preMovesLastMove(config) },
+    run: newRun,
+  };
   saveState();
   return ok({ applied: true, run: newRun, fen: newFen });
 }

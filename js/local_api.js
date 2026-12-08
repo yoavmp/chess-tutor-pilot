@@ -8,6 +8,7 @@ const SESSION_LESSON_RE = /^\/session\/\d+\/lesson\/(.+)$/;
 
 const LESSON_HANDLERS = {
   advance: runner.advance,
+  viewed: runner.markViewed,
   find: runner.findSquare,
   "drill/move": runner.drillMove,
   "drill/reset": runner.drillReset,

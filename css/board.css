@@ -649,6 +649,76 @@
   font-size: 1.02rem;
 }
 
+/* WP8B request 5: the bishop's bubble is the single review message for
+   a scored reflection -- a muted green fill/border when both parts are
+   correct; the default neutral border/fill otherwise. Color is
+   supplementary only -- the explanatory text itself is unchanged. */
+.bishop-bubble.is-correct {
+  background: #eaf5ec;
+  border-color: var(--success);
+}
+
+.bishop-bubble.is-correct::before {
+  border-right-color: var(--success);
+}
+
+/* WP8B request 7: a semantic Hebrew piece-value table beneath the
+   bishop's speech -- neutral styling consistent with the rest of the
+   panel, no horizontal overflow at any width (see the narrow-viewport
+   rule at the bottom of this file). */
+.material-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+.material-table th,
+.material-table td {
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+
+.material-table th {
+  font-weight: 700;
+  color: #4a4944;
+}
+
+.material-piece-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.material-piece-icon {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3));
+}
+
+.material-value-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.material-pips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.material-pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot);
+  opacity: 0.7;
+}
+
 .lesson-pager {
   border: 1px solid var(--border);
   border-radius: 10px;
