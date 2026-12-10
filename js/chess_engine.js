@@ -41,6 +41,28 @@ export function pieceAt(fen, square) {
   return { type: piece.type.toUpperCase(), color: piece.color === "w" ? "white" : "black" };
 }
 
+const ALL_SQUARES = (() => {
+  const squares = [];
+  for (const file of "abcdefgh") {
+    for (let rank = 1; rank <= 8; rank++) squares.push(file + rank);
+  }
+  return squares;
+})();
+
+// WP11 #5: used by the "find mate in one" near-miss feedback to
+// enumerate the checked king's own escape squares (via
+// legalDestinations) without hand-listing them. chess.js has no direct
+// "find the king" query, so this scans the board once.
+export function kingSquare(fen, color) {
+  const chess = board(fen);
+  const wanted = color === "white" ? "w" : "b";
+  for (const sq of ALL_SQUARES) {
+    const piece = chess.get(sq);
+    if (piece && piece.type === "k" && piece.color === wanted) return sq;
+  }
+  return null;
+}
+
 export function gameStatus(fen) {
   const chess = board(fen);
   return {

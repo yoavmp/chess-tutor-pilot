@@ -22,6 +22,16 @@ function nextStepAfter(step) {
   return cur.STEP_ORDER[idx + 1];
 }
 
+// WP11 #5: "1/5".."5/5" for the practice subchapter's five scored
+// items, distinct from any instruction-card pager -- null for every
+// other step (including cur_practice_done itself). Mirrors
+// app/curriculum.py's `practice_progress_of`.
+function practiceProgressOf(step) {
+  const idx = cur.PRACTICE_STEPS.indexOf(step);
+  if (idx === -1) return null;
+  return { index: idx + 1, total: cur.PRACTICE_STEPS.length };
+}
+
 function reflectionBase(step) {
   for (const base of cur.CHOICE_REFLECTION_STEPS) {
     if (step === base || step === `${base}${EXPLAIN_SUFFIX}` || step === `${base}${FEEDBACK_SUFFIX}`) return base;
@@ -100,9 +110,29 @@ function learnerStillHasQueen(fen, step) {
   return fen.split(" ", 1)[0].includes(queenChar);
 }
 
-function terminalMessageHe(config, terminal) {
+// WP11 #5 item 5 ("find mate in one"): differentiated feedback for a
+// legal move that does not deliver mate, computed from the resulting
+// position itself (chess.js) rather than hand-listing every possible
+// wrong move. Mirrors app/curriculum_runner.py's
+// `_near_miss_message_he` exactly.
+function nearMissMessageHe(fen, config) {
+  const status = ce.gameStatus(fen);
+  if (status.check) {
+    const kingSq = ce.kingSquare(fen, status.turn);
+    const escapes = kingSq
+      ? ce.legalDestinations(fen, kingSq).map((d) => d.square).sort()
+      : [];
+    const squaresHe = escapes.join(" או ");
+    const colorWord = sideToMoveHe(fen);
+    return `זה שח, אבל לא שח ומט -- למלך ה${colorWord} יש דרך מילוט אל ${squaresHe}. עיינו בלוח ונסו שוב.`;
+  }
+  return config.no_check_message_he || "זה מהלך חוקי, אבל הוא אינו נותן שח ומט. עיינו בלוח ונסו שוב.";
+}
+
+function terminalMessageHe(config, terminal, fen) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
+  if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
   return null;
 }
 
@@ -193,16 +223,15 @@ function aidContent(aidId) {
   throw new Error(`unknown aid id ${aidId}`);
 }
 
+// WP11 #4: flat list, no subchapter grouping.
 function buildAidsPayload(step, phase) {
   const aidsState = state.aids || {};
   const unlockedIds = deriveUnlockedAidIds(step, phase, aidsState.unlocked || []);
   const pages = unlockedIds.map((aidId) => {
     const aid = aidById(aidId);
-    const sub = subchapterOf(aid.unlock_step);
     return {
       id: aidId,
       titleHe: aid.title_he,
-      subchapterTitleHe: sub ? sub.title_he : null,
       ...aidContent(aidId),
     };
   });
@@ -309,6 +338,9 @@ export function buildBootstrap() {
   // WP10 #15: the board orientation for this whole subchapter --
   // derived from the checkpoint alone.
   payload.orientation = learnerColorOf(baseStep);
+
+  // WP11 #5: see practiceProgressOf's own comment.
+  payload.practiceProgress = practiceProgressOf(baseStep);
 
   // WP9C item 11: the tester menu's own static catalog -- subchapter
   // titles/first steps and the named exercise shortcuts -- plus which
@@ -427,6 +459,10 @@ export function buildBootstrap() {
         // actual move that was just made (e.g. the en passant capture's
         // e5/d6), not the pre-reveal last move.
         lastMove: reveal || null,
+        // WP11 #5 item 2: a rule reflection with no move to reveal
+        // instead marks a fixed square pair (e.g. the bishop's own
+        // diagonal to f1) -- shown only once this review is reached.
+        revealDiagonal: config.reveal_diagonal || null,
       };
     }
   } else if (kind === "play_task") {
@@ -441,7 +477,7 @@ export function buildBootstrap() {
       run: typeof phase.run === "number" ? phase.run : 1,
       successMessageHe: completed ? config.success_message_he : null,
       terminal,
-      terminalMessageHe: terminal ? terminalMessageHe(config, terminal) : null,
+      terminalMessageHe: terminal ? terminalMessageHe(config, terminal, playState.fen) : null,
       lastMove: playState.last_move || null,
       viewed: Boolean(phase.viewed),
       // WP9A item 2: the play_task counterpart of a drill's own preview
@@ -451,7 +487,13 @@ export function buildBootstrap() {
       hintUnlocked: Boolean(phase.hint_unlocked),
     };
   } else if (kind === "done") {
-    payload.content = { messageHe: config.message_he, isSessionFinish: nextStepAfter(step) === null };
+    payload.content = {
+      messageHe: config.message_he,
+      isSessionFinish: nextStepAfter(step) === null,
+      // WP11 #5: cur_session_done's own continue button reads "מעבר
+      // לתרגול" instead of the generic default.
+      continueLabelHe: config.continue_label_he || null,
+    };
   }
 
   return payload;
@@ -535,11 +577,9 @@ export function aidsUnlock({ step, card_index: cardIndex }) {
   state.aids = newAidsState;
   saveState();
 
-  const sub = subchapterOf(match.unlock_step);
   const page = {
     id: match.id,
     titleHe: match.title_he,
-    subchapterTitleHe: sub ? sub.title_he : null,
     ...aidContent(match.id),
   };
   return ok({ applied: true, page, onboarding: newAidsState.onboarding });
@@ -729,6 +769,12 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       if (config.retry_if === "stalemate_or_queen_lost" && !learnerStillHasQueen(newFen, step)) {
         terminalReason = "queen_lost";
       }
+    } else {
+      // WP11 #5 item 5: a single-move mate puzzle with no opponent
+      // reply -- any other legal move is applied (not intercepted,
+      // unlike an "exact" accept) so the learner can inspect what
+      // actually happened, then must retry manually.
+      terminalReason = "no_mate";
     }
   } else {
     completed = true;
@@ -756,7 +802,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     return ok({
       applied: true,
       terminal: terminalReason,
-      message_he: terminalMessageHe(config, terminalReason) || "",
+      message_he: terminalMessageHe(config, terminalReason, newFen) || "",
       fen: newFen,
       learnerFen,
       run,

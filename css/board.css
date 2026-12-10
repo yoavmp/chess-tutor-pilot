@@ -594,6 +594,10 @@
   gap: 4px;
 }
 
+/* WP11 #4 removed this from the עזרים index itself (no more subchapter
+   grouping there -- see renderAidsIndex), but the WP9C tester menu
+   (operator-only, pilot-only) still groups its own two sections
+   ("תתי-פרקים"/"תרגילים ספציפיים") with it. */
 .aids-subchapter-title {
   margin: 14px 0 2px;
   font-size: 0.85rem;
@@ -904,11 +908,37 @@
   min-height: 0;
 }
 
-/* WP10 #4: "מהלכים שבוצעו" -- always present on a counted drill. */
+/* WP10 #4/WP11 #1-2: hidden during reading/preview, shown (at zero)
+   once the drill is genuinely playable -- two separate rows, each
+   ending in a non-breaking "label: value" tail so a digit can never
+   land alone on its own line. */
 .lesson-move-counter {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lesson-move-counter[hidden] {
+  display: none;
+}
+
+.lesson-move-counter-row {
   margin: 0;
   font-size: 0.9rem;
   color: #4a4944;
+}
+
+.lesson-move-counter-row[hidden] {
+  display: none;
+}
+
+.lesson-move-counter-row .nowrap-tail {
+  white-space: nowrap;
+}
+
+.lesson-move-counter-retry {
+  font-weight: 600;
 }
 
 .lesson-task-feedback:empty {

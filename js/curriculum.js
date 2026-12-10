@@ -326,19 +326,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
     return { backdrop: backdrop, body: body, closeBtn: closeBtn };
   }
 
+  // WP11 #4: a flat list, in the catalog's own existing order -- no
+  // subchapter grouping headings.
   function renderAidsIndex() {
     aidsPanelEls.body.innerHTML = "";
     const list = document.createElement("div");
     list.className = "aids-index";
-    let lastSub = null;
     aidsPages.forEach(function (page) {
-      if (page.subchapterTitleHe !== lastSub) {
-        const h = document.createElement("p");
-        h.className = "aids-subchapter-title";
-        h.textContent = page.subchapterTitleHe || "";
-        list.appendChild(h);
-        lastSub = page.subchapterTitleHe;
-      }
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "aids-index-item";
@@ -781,6 +775,20 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const panelEl = document.createElement("div");
     panelEl.className = "lesson-panel";
+    // WP11 #5: "1/5".."5/5" for the practice subchapter's five scored
+    // items -- distinct from any instruction-card pager.
+    if (bootstrap.practiceProgress) {
+      const progress = document.createElement("p");
+      progress.className = "practice-progress";
+      progress.innerHTML =
+        "תרגיל " +
+        '<bdi dir="ltr">' +
+        bootstrap.practiceProgress.index +
+        "/" +
+        bootstrap.practiceProgress.total +
+        "</bdi>";
+      panelEl.appendChild(progress);
+    }
     const bishop = buildBishopGuide();
     panelEl.appendChild(bishop);
 
@@ -1112,6 +1120,49 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
     if (!alreadyUnlocked) drillInstance.lock();
 
+    // WP11 #1-2: "מהלכים שבוצעו" is now hidden entirely during reading
+    // and selection-only preview, revealed (at zero) the instant the
+    // drill becomes genuinely playable -- built *before* the pager for
+    // the same temporal-dead-zone reason `drillInstance` above is.
+    const moveCounter = document.createElement("div");
+    moveCounter.className = "lesson-move-counter";
+    moveCounter.setAttribute("role", "status");
+    moveCounter.setAttribute("aria-live", "polite");
+    moveCounter.hidden = !alreadyUnlocked;
+    // Two separate rows, each with its own trailing "label: value"
+    // glued together via a single non-breaking span (see board.css's
+    // `.nowrap-tail`) so a digit can never land alone on its own line.
+    function renderLabelValueRow(rowEl, labelHe, value) {
+      rowEl.innerHTML = "";
+      const words = labelHe.split(" ");
+      const lastWord = words.pop();
+      if (words.length) rowEl.appendChild(document.createTextNode(words.join(" ") + " "));
+      const tail = document.createElement("span");
+      tail.className = "nowrap-tail";
+      tail.innerHTML = lastWord + "&nbsp;" + '<bdi dir="ltr">' + value + "</bdi>";
+      rowEl.appendChild(tail);
+    }
+    const moveCountRow = document.createElement("p");
+    moveCountRow.className = "lesson-move-counter-row";
+    const minMovesRow = document.createElement("p");
+    minMovesRow.className = "lesson-move-counter-row";
+    minMovesRow.hidden = true;
+    const retryNudgeRow = document.createElement("p");
+    retryNudgeRow.className = "lesson-move-counter-row lesson-move-counter-retry";
+    retryNudgeRow.hidden = true;
+    retryNudgeRow.textContent = "נסו שוב והגיעו במספר מהלכים נמוך יותר!";
+    moveCounter.appendChild(moveCountRow);
+    moveCounter.appendChild(minMovesRow);
+    moveCounter.appendChild(retryNudgeRow);
+    function renderMoveCounter(moveCount, reached, minMoves) {
+      renderLabelValueRow(moveCountRow, "מהלכים שבוצעו:", moveCount);
+      const showMin = reached && typeof minMoves === "number";
+      minMovesRow.hidden = !showMin;
+      if (showMin) renderLabelValueRow(minMovesRow, "מספר מהלכים מינימלי אפשרי:", minMoves);
+      retryNudgeRow.hidden = !(showMin && moveCount > minMoves);
+    }
+    renderMoveCounter(content.moveCount || 0, content.state.reached, content.minMoves);
+
     const pager = buildPager(content.cardsHe, {
       startAtLast: alreadyUnlocked,
       onCardChange: function (idx) {
@@ -1126,6 +1177,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
       onLastReached: function () {
         drillInstance.unlock();
+        // WP11 #1-2: "show zero as soon as the task becomes playable"
+        // -- a no-op once already unlocked (resume/replay), the one
+        // real reveal on a genuine first entry.
+        moveCounter.hidden = false;
         if (!viewedSent) {
           viewedSent = true;
           markViewed(step);
@@ -1158,26 +1213,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(hintBtn);
     built.panel.appendChild(hintText);
 
-    // WP10 #4: "מהלכים שבוצעו" from zero, counting only accepted
-    // moves (never selection/previews/illegal or refused attempts) --
-    // driven straight from the drill's own committed `history`, via
-    // board.js's own action stream below, so a reload can never
-    // double-count. The minimum stays undisclosed until success.
-    const moveCounter = document.createElement("p");
-    moveCounter.className = "lesson-move-counter";
-    moveCounter.setAttribute("role", "status");
-    moveCounter.setAttribute("aria-live", "polite");
-    function renderMoveCounter(moveCount, reached, minMoves) {
-      let text = "מהלכים שבוצעו: " + moveCount;
-      if (reached && typeof minMoves === "number") {
-        text += " · מספר מהלכים מינימלי אפשרי: " + minMoves;
-        if (moveCount > minMoves) {
-          text += " · נסו שוב והגיעו במספר מהלכים נמוך יותר!";
-        }
-      }
-      moveCounter.innerHTML = window.ChessNotation.wrapLtrTokens(text);
-    }
-    renderMoveCounter(content.moveCount || 0, content.state.reached, content.minMoves);
+    // WP10 #4/WP11 #1-2: built above (before the pager) -- only
+    // appended here, at its established position in the panel.
     built.panel.appendChild(moveCounter);
 
     const taskFeedback = document.createElement("p");
@@ -1398,6 +1435,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
       orientation: orientation,
     }).lock();
 
+    // WP11 #5 item 2: a rule reflection with no move to reveal instead
+    // marks a fixed square pair (e.g. the bishop's own diagonal to f1)
+    // with the same arrow primitive an opponent reply's own arrow
+    // already uses -- a shim squares map (just the two named squares)
+    // rather than threading initChess's own internal one out of it.
+    if (content.revealDiagonal) {
+      const squaresShim = {};
+      [content.revealDiagonal.from, content.revealDiagonal.to].forEach(function (sq) {
+        squaresShim[sq] = built.boardDiv.querySelector('.square[data-square="' + sq + '"]');
+      });
+      window.ChessTutorBoard.drawArrow(
+        built.boardDiv, squaresShim, content.revealDiagonal.from, content.revealDiagonal.to
+      );
+    }
+
     if (content.revealSan) {
       const revealNote = document.createElement("p");
       revealNote.className = "pilot-move-note";
@@ -1462,7 +1514,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const actions = lessonActions();
     actions.classList.add("lesson-done-actions");
-    const actionBtn = primaryButton(content.isSessionFinish ? "סיום המפגש" : "המשך");
+    const actionBtn = primaryButton(content.isSessionFinish ? "סיום המפגש" : content.continueLabelHe || "המשך");
     actionBtn.addEventListener("click", async function () {
       actionBtn.disabled = true;
       const url = content.isSessionFinish
