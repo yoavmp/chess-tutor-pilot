@@ -449,6 +449,18 @@
   margin: 8px 0;
 }
 
+/* WP10 #12-14: its own dedicated spot, never the shared .bishop-speech
+   a pager/question/feedback renderer is using for its own real text. */
+.aids-onboarding-banner {
+  background: #eaf3fb;
+  border: 2px solid var(--accent, #2f6fb3);
+  color: #1d4e78;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 0 0 20px;
+  font-weight: 600;
+}
+
 .pilot-options {
   display: grid;
   gap: 10px;
@@ -636,6 +648,17 @@
   font-size: 1rem;
 }
 
+/* WP10: the short bullet list most reference pages show now. */
+.aids-page-bullets {
+  margin: 0;
+  padding-inline-start: 1.3em;
+  font-size: 1rem;
+}
+
+.aids-page-bullets li {
+  margin-bottom: 4px;
+}
+
 .aids-card .material-table {
   margin-bottom: 10px;
 }
@@ -742,6 +765,20 @@
   border: 7px solid transparent;
   border-right-color: var(--border);
   margin-left: -1px;
+}
+
+/* WP10 #1-2: a visual-only sample of a piece already on the board,
+   shown directly beneath the bishop's bubble while its own card is
+   on screen -- see curriculum.js's renderIntro. */
+.sample-piece {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 2px;
+}
+
+.sample-piece img {
+  width: 48px;
+  height: 48px;
 }
 
 .bishop-speech {
@@ -865,6 +902,13 @@
   margin: 0;
   font-weight: 600;
   min-height: 0;
+}
+
+/* WP10 #4: "מהלכים שבוצעו" -- always present on a counted drill. */
+.lesson-move-counter {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #4a4944;
 }
 
 .lesson-task-feedback:empty {

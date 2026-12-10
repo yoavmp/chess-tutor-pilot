@@ -78,13 +78,34 @@ window.ChessTutorBoard = (function () {
     return (fileIdx + rank - 1) % 2 === 0;
   }
 
-  function buildGrid(container, ariaLabel) {
+  // WP10 #15: the board's own visual layout, independent of every
+  // other concept here -- selection, cues, arrows and aria labels are
+  // all keyed by algebraic square name (e.g. `squares["e4"]`), not by
+  // screen position, so this is the *only* place orientation actually
+  // matters for rendering. "white" (the pre-WP10 default) draws rank 8
+  // at the top and file a on the left, exactly as before; "black"
+  // draws the board rotated 180 degrees -- rank 1 at the top, file h
+  // on the left, so the lower-left square is h8 (matching the brief's
+  // own example). Coordinate labels move with it: the rank label
+  // always sits on the visually-leftmost column of its row, the file
+  // label always on the visually-bottom row -- not hardcoded to file
+  // a / rank 1, which only happen to be those columns/rows in
+  // "white"'s own layout.
+  function _orientedRanksAndFiles(orientation) {
+    if (orientation === "black") {
+      return { ranks: [1, 2, 3, 4, 5, 6, 7, 8], files: [7, 6, 5, 4, 3, 2, 1, 0] };
+    }
+    return { ranks: [8, 7, 6, 5, 4, 3, 2, 1], files: [0, 1, 2, 3, 4, 5, 6, 7] };
+  }
+
+  function buildGrid(container, ariaLabel, orientation) {
     container.innerHTML = "";
     container.setAttribute("role", "grid");
     container.setAttribute("aria-label", ariaLabel);
     const squares = {};
-    for (let rank = 8; rank >= 1; rank--) {
-      for (let fi = 0; fi < 8; fi++) {
+    const oriented = _orientedRanksAndFiles(orientation);
+    oriented.ranks.forEach(function (rank, rowIdx) {
+      oriented.files.forEach(function (fi, colIdx) {
         const square = FILES[fi] + rank;
         const btn = document.createElement("button");
         btn.type = "button";
@@ -92,13 +113,13 @@ window.ChessTutorBoard = (function () {
         btn.dataset.square = square;
         btn.tabIndex = -1;
         btn.setAttribute("role", "gridcell");
-        if (fi === 0) {
+        if (colIdx === 0) {
           const rankLabel = document.createElement("span");
           rankLabel.className = "coord-label coord-rank";
           rankLabel.textContent = String(rank);
           btn.appendChild(rankLabel);
         }
-        if (rank === 1) {
+        if (rowIdx === oriented.ranks.length - 1) {
           const fileLabel = document.createElement("span");
           fileLabel.className = "coord-label coord-file";
           fileLabel.textContent = FILES[fi];
@@ -106,8 +127,8 @@ window.ChessTutorBoard = (function () {
         }
         container.appendChild(btn);
         squares[square] = btn;
-      }
-    }
+      });
+    });
     return squares;
   }
 
@@ -176,10 +197,20 @@ window.ChessTutorBoard = (function () {
     return base + ", " + PIECE_LABEL_HE[piece.type] + " " + COLOR_LABEL_HE[piece.color];
   }
 
-  function moveFocus(squares, current, dx, dy) {
+  // WP10 #15: `dx`/`dy` are expressed in on-screen directions (the
+  // caller always maps ArrowRight to dx=+1, ArrowUp to dy=+1, etc.).
+  // In "white"'s layout that already matches increasing file/rank
+  // directly; in "black"'s rotated layout both axes are reversed
+  // (file h, not a, is on screen-left; rank 1, not 8, is at the top),
+  // so a single sign flip is all keyboard navigation needs --
+  // selection/cues/arrows never touch orientation at all, since they
+  // are keyed by algebraic square name regardless of where that
+  // square is drawn.
+  function moveFocus(squares, current, dx, dy, orientation) {
+    const sign = orientation === "black" ? -1 : 1;
     const [fileIdx, rank] = [FILES.indexOf(current[0]), parseInt(current[1], 10)];
-    const nf = fileIdx + dx;
-    const nr = rank + dy;
+    const nf = fileIdx + dx * sign;
+    const nr = rank + dy * sign;
     if (nf < 0 || nf > 7 || nr < 1 || nr > 8) return current;
     return FILES[nf] + nr;
   }
@@ -262,6 +293,11 @@ window.ChessTutorBoard = (function () {
     const historyEl = opts.historyEl;
     const messageEl = opts.messageEl;
     let learnerColor = opts.learnerColor || "white";
+    // WP10 #15: which side is drawn at the bottom -- orthogonal to
+    // `learnerColor` above (a live two-player game's own "whose turn"
+    // status line), and to every other concept here; see buildGrid's
+    // own comment.
+    const orientation = opts.orientation || "white";
 
     let fen = opts.initialFen;
     let selected = null;
@@ -277,7 +313,7 @@ window.ChessTutorBoard = (function () {
     // feedback pages, each its own full page load).
     let lastMove = opts.lastMove || null;
 
-    const squares = buildGrid(container, "לוח שחמט");
+    const squares = buildGrid(container, "לוח שחמט", orientation);
     render();
     setRovingFocus(squares, focusSquare);
 
@@ -424,7 +460,7 @@ window.ChessTutorBoard = (function () {
       if (arrows[event.key]) {
         event.preventDefault();
         const [dx, dy] = arrows[event.key];
-        focusSquare = moveFocus(squares, focusSquare, dx, dy);
+        focusSquare = moveFocus(squares, focusSquare, dx, dy, orientation);
         setRovingFocus(squares, focusSquare);
         squareButton(squares, focusSquare).focus();
       } else if (event.key === "Enter" || event.key === " ") {
@@ -513,12 +549,13 @@ window.ChessTutorBoard = (function () {
     const messageEl = opts.messageEl;
     const fixture = opts.fixture;
     const moveUrl = opts.moveUrl || "/preview/api/drill/move";
+    const orientation = opts.orientation || "white";
 
     let state = opts.initialState;
     let selected = null;
     let destinations = [];
 
-    const squares = buildGrid(container, "תרגיל תנועה");
+    const squares = buildGrid(container, "תרגיל תנועה", orientation);
     let focusSquare = state.position;
     render();
     setRovingFocus(squares, focusSquare);
@@ -657,7 +694,7 @@ window.ChessTutorBoard = (function () {
       if (arrows[event.key]) {
         event.preventDefault();
         const [dx, dy] = arrows[event.key];
-        focusSquare = moveFocus(squares, focusSquare, dx, dy);
+        focusSquare = moveFocus(squares, focusSquare, dx, dy, orientation);
         setRovingFocus(squares, focusSquare);
         squareButton(squares, focusSquare).focus();
       } else if (event.key === "Enter" || event.key === " ") {
@@ -766,5 +803,6 @@ window.ChessTutorBoard = (function () {
     postJson: postJson,
     drawArrow: drawArrow,
     clearArrow: clearArrow,
+    pieceImageUrl: pieceImageUrl,
   };
 })();

@@ -71,6 +71,10 @@ function seedPhaseState(step) {
       }),
       run: 1,
       viewed: false,
+      // WP10 #3: locked on every fresh seed -- a successful
+      // drillReset/playReset is the one and only thing that ever
+      // flips this true.
+      hint_unlocked: false,
     };
   }
   if (config.kind === "play_task") {
@@ -78,6 +82,7 @@ function seedPhaseState(step) {
       play: { fen: seededPlayFen(config), completed: false, last_move: preMovesLastMove(config) },
       run: 1,
       viewed: false,
+      hint_unlocked: false,
     };
   }
   if (config.kind === "intro") {
@@ -86,8 +91,13 @@ function seedPhaseState(step) {
   return {};
 }
 
-function whiteHasQueen(fen) {
-  return fen.split(" ", 1)[0].includes("Q");
+// WP10 #15: the learner's own queen is 'Q' or 'q' depending on this
+// subchapter's assigned orientation, not always White's -- checking
+// the wrong case would silently treat every opponent reply as an
+// (incorrect) queen loss, or never detect a real one at all.
+function learnerStillHasQueen(fen, step) {
+  const queenChar = learnerColorOf(step) === "white" ? "Q" : "q";
+  return fen.split(" ", 1)[0].includes(queenChar);
 }
 
 function terminalMessageHe(config, terminal) {
@@ -117,6 +127,15 @@ function subchapterOf(step) {
   return cur.SUBCHAPTERS.find((sub) => sub.steps.includes(step)) || null;
 }
 
+// WP10 #15: "white" (the pre-WP10 default, White at the bottom) or
+// "black" -- every step belongs to exactly one subchapter, so this
+// never falls back silently.
+function learnerColorOf(step) {
+  const sub = subchapterOf(step);
+  if (!sub) throw new Error(`no subchapter for step ${step}`);
+  return sub.learner_color;
+}
+
 function aidById(id) {
   return cur.AIDS.find((aid) => aid.id === id);
 }
@@ -141,38 +160,35 @@ function sideToMoveHe(fen) {
 function aidContent(aidId) {
   // Derived from each aid's own declared `unlock_step` (cur.AIDS),
   // never a second, hand-copied step name -- a future rename/reorder
-  // of the AIDS catalog cannot drift from which step it actually reads.
-  const config = cur.STEPS[aidById(aidId).unlock_step];
+  // of the AIDS catalog cannot drift from which step it actually
+  // reads. WP10: each aid's own short `bullets_he` (also in cur.AIDS)
+  // replaces the old derived prose explanation, except en passant,
+  // which keeps its existing prose verbatim -- sourced from
+  // cur.EN_PASSANT_REFERENCE (the canonical White example), not from
+  // STEP_EN_PASSANT_DEMO (now the Black-mirrored live exercise).
+  const aid = aidById(aidId);
+  const bulletsHe = aid.bullets_he;
+  const config = cur.STEPS[aid.unlock_step];
   if (aidId === "mate") {
-    const fen = config.board_fen;
-    return {
-      kind: "board",
-      boardFen: fen,
-      explanationHe: `תורו של ה${sideToMoveHe(fen)}. ` + config.cards_he.slice(2, 4).join(" "),
-    };
+    return { kind: "board", boardFen: config.board_fen, bulletsHe };
   }
   if (aidId === "stalemate") {
-    const fen = config.board_fen;
-    return {
-      kind: "board",
-      boardFen: fen,
-      explanationHe: `תורו של ה${sideToMoveHe(fen)}. ` + config.cards_he.slice(1, 3).join(" "),
-    };
+    return { kind: "board", boardFen: config.board_fen, bulletsHe };
   }
   if (aidId === "en_passant") {
+    const ref = cur.EN_PASSANT_REFERENCE;
     return {
       kind: "board",
-      boardFen: seededPlayFen(config),
-      lastMove: preMovesLastMove(config),
-      explanationHe: config.cards_he.slice(0, 2).join(" "),
+      boardFen: seededPlayFen(ref),
+      lastMove: preMovesLastMove(ref),
+      explanationHe: ref.cards_he.slice(0, 2).join(" "),
+      // WP10: the empty square the white pawn on e5 would land on
+      // (d6) -- shown immediately whenever the page opens.
+      captureRingSquare: ref.accept.moves[0].to,
     };
   }
   if (aidId === "material") {
-    return {
-      kind: "material_table",
-      materialTable: config.material_table,
-      noteHe: "הערכים משוערים בלבד -- מצב הלוח הספציפי קובע אם כדאי להכות או להימנע.",
-    };
+    return { kind: "material_table", materialTable: config.material_table, bulletsHe };
   }
   throw new Error(`unknown aid id ${aidId}`);
 }
@@ -290,6 +306,10 @@ export function buildBootstrap() {
   // WP9B: computed once, generically, independent of `kind`.
   payload.aids = buildAidsPayload(baseStep, phase);
 
+  // WP10 #15: the board orientation for this whole subchapter --
+  // derived from the checkpoint alone.
+  payload.orientation = learnerColorOf(baseStep);
+
   // WP9C item 11: the tester menu's own static catalog -- subchapter
   // titles/first steps and the named exercise shortcuts -- plus which
   // subchapter the learner is in right now. Pilot-only data; the
@@ -326,6 +346,12 @@ export function buildBootstrap() {
       content.demoSquare = config.demo_square;
       content.demoSquareCardIndex = config.demo_square_card_index;
     }
+    // WP10 #1-2: a visual-only sample of a piece already on the board.
+    if ("sample_piece" in config) {
+      content.samplePiece = config.sample_piece;
+      content.samplePieceAltHe = config.sample_piece_alt_he;
+      content.samplePieceCardIndex = config.sample_piece_card_index;
+    }
     // WP8B request 7: shown throughout the step, not per-card.
     if ("material_table" in config) {
       content.materialTable = config.material_table;
@@ -340,6 +366,12 @@ export function buildBootstrap() {
       run: typeof phase.run === "number" ? phase.run : 1,
       previewCardIndex: config.preview_card_index !== undefined ? config.preview_card_index : null,
       viewed: Boolean(phase.viewed),
+      // WP10 #3: locked until a deliberate restart.
+      hintUnlocked: Boolean(phase.hint_unlocked),
+      // WP10 #4: counted from the drill's own committed history; the
+      // minimum stays undisclosed until the target is actually reached.
+      moveCount: (drillState.history || []).length - 1,
+      minMoves: drillState.reached ? cur.EXPECTED_MIN_DISTANCE[step] : null,
     };
   } else if (kind === "choice_reflection") {
     const reflection = state.reflections[baseStep] || {};
@@ -415,6 +447,8 @@ export function buildBootstrap() {
       // WP9A item 2: the play_task counterpart of a drill's own preview
       // card (WP8A request 1).
       previewCardIndex: config.preview_card_index !== undefined ? config.preview_card_index : null,
+      // WP10 #3: locked until a deliberate restart.
+      hintUnlocked: Boolean(phase.hint_unlocked),
     };
   } else if (kind === "done") {
     payload.content = { messageHe: config.message_he, isSessionFinish: nextStepAfter(step) === null };
@@ -606,6 +640,11 @@ export function drillMove({ destination }) {
     const cueFor = { illegal_attempt: "corrective", legal_move: "move", target_reached: "success_chime" };
     for (const action of actions) {
       action.cue = cueFor[action.type];
+      // WP10 #4: revealed only at the exact instant the target is
+      // actually reached -- never sent any earlier.
+      if (action.type === "target_reached") {
+        action.min_moves = cur.EXPECTED_MIN_DISTANCE[step];
+      }
     }
   }
 
@@ -633,7 +672,9 @@ export function drillReset({ from_run: fromRun }) {
     color: config.color || "white",
     obstacle_color: config.obstacle_color,
   });
-  state.phase = { ...state.phase, drill: newDrill, run: newRun };
+  // WP10 #3: a genuine, applied reset is the one action that unlocks
+  // רמז for the new run; once unlocked it stays unlocked.
+  state.phase = { ...state.phase, drill: newDrill, run: newRun, hint_unlocked: true };
   saveState();
   return ok({ applied: true, run: newRun, state: newDrill });
 }
@@ -685,7 +726,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         from: oppFrom, to: oppTo, san: oppResult.san,
         capture: oppResult.capture, check: oppResult.check, checkmate: oppResult.checkmate,
       };
-      if (config.retry_if === "stalemate_or_queen_lost" && !whiteHasQueen(newFen)) {
+      if (config.retry_if === "stalemate_or_queen_lost" && !learnerStillHasQueen(newFen, step)) {
         terminalReason = "queen_lost";
       }
     }
@@ -764,10 +805,12 @@ export function playReset({ from_run: fromRun }) {
   // WP8A request 2: re-derive the seeded last-move tint (if any) the
   // same way a fresh entry would, so a reset en passant demo still
   // shows the preceding double push.
+  // WP10 #3: see drillReset's identical comment.
   state.phase = {
     ...state.phase,
     play: { fen: newFen, completed: false, last_move: preMovesLastMove(config) },
     run: newRun,
+    hint_unlocked: true,
   };
   saveState();
   return ok({ applied: true, run: newRun, fen: newFen });

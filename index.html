@@ -34,6 +34,13 @@
         <button type="button" id="lesson-mute-toggle" class="mute-toggle" aria-pressed="false">השתיקו צלילים</button>
       </header>
       <div id="curriculum-stale-banner" class="pilot-stale-banner" role="alert" hidden></div>
+      <!-- WP10 #12-14: the עזרים first-use follow-up ("more aids will
+           be added...") gets its own dedicated, persistent location --
+           never overwriting whichever card/question/feedback text
+           #curriculum-root's current renderer is showing. The first-use
+           *prompt* itself is simply cur_mate_demo's own authored fifth
+           card, not client-injected text, so it needs no element here. -->
+      <div id="curriculum-aids-onboarding-banner" class="aids-onboarding-banner" role="status" aria-live="polite" hidden></div>
       <div id="curriculum-root" class="lesson-root"></div>
     </div>
 

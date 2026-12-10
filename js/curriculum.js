@@ -30,6 +30,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
   const step = bootstrap.step;
   const kind = bootstrap.kind;
   const content = bootstrap.content || {};
+  // WP10 #15: the whole subchapter's own board orientation ("white" --
+  // the pre-WP10 default -- or "black"), derived from the current
+  // checkpoint alone; every renderer below threads it into board.js so
+  // labels/keyboard navigation match, while every other concept
+  // (selection, cues, arrows) stays keyed by algebraic square name and
+  // needs no orientation awareness at all.
+  const orientation = bootstrap.orientation || "white";
 
   const root = document.getElementById("curriculum-root");
   const staleBanner = document.getElementById("curriculum-stale-banner");
@@ -127,6 +134,54 @@ import { postLesson as localPostLesson } from "./local_api.js";
     }
   }
 
+  // WP10 #16: a variant of playSound whose returned promise resolves
+  // only once the clip has actually finished (or, so the course stays
+  // playable regardless, as soon as it is clear it never will: muted,
+  // no URL, a rejected/failed play() call, or a safety-net timeout for
+  // a browser quirk that never fires "ended"). Used exactly where a
+  // completing action is about to navigate away (location.reload()) --
+  // every other playSound() call stays fire-and-forget, so an ordinary
+  // non-completing move's sound is never artificially delayed.
+  function playSoundToEnd(name) {
+    return new Promise(function (resolve) {
+      if (isMuted()) {
+        resolve();
+        return;
+      }
+      const url = SOUND_URLS[name];
+      if (!url) {
+        resolve();
+        return;
+      }
+      let audio = audioCache[name];
+      if (!audio) {
+        audio = new Audio(url);
+        audioCache[name] = audio;
+      }
+      let settled = false;
+      function finish() {
+        if (settled) return;
+        settled = true;
+        audio.removeEventListener("ended", finish);
+        audio.removeEventListener("error", finish);
+        resolve();
+      }
+      audio.addEventListener("ended", finish);
+      audio.addEventListener("error", finish);
+      try {
+        audio.currentTime = 0;
+        const playResult = audio.play();
+        if (playResult && typeof playResult.catch === "function") playResult.catch(finish);
+      } catch (err) {
+        finish();
+        return;
+      }
+      // Safety net: a corrupt file or an unusual browser quirk must
+      // never hang the completion flow forever.
+      setTimeout(finish, 4000);
+    });
+  }
+
   function pickMoveCue(flags) {
     flags = flags || {};
     if (flags.checkmate) return "checkmate";
@@ -155,7 +210,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
   // same established scope every other WP7+ feature here already
   // follows (see this file's own header comment).
 
-  const AIDS_ONBOARDING_PROMPT_HE = "נוסף עזר ראשון. לחצו על “עזרים” ופתחו את העמוד כדי לעיין בו.";
+  // WP10 #12-14: the first-use *prompt* half ("נוסף עזר ראשון...") is
+  // no longer client-injected text at all -- it is cur_mate_demo's own
+  // real fifth card (see app/curriculum.py / build/curriculum_data.js),
+  // so a pager showing it is simply showing its own authored content,
+  // with no risk of ever clobbering a different card/question/
+  // feedback's text. Only the *follow-up* ("more aids will be added"),
+  // which can genuinely fire at an unpredictable moment (closing the
+  // panel, from any screen), still needs its own dedicated banner --
+  // see showAidsOnboardingBanner.
   const AIDS_ONBOARDING_FOLLOWUP_HE =
     "בהמשך הפרק יתווספו לכאן עזרים נוספים. תוכלו לפתוח אותם בכל שלב, גם בזמן שאלה.";
 
@@ -163,7 +226,6 @@ import { postLesson as localPostLesson } from "./local_api.js";
   const bootstrapAids = bootstrap.aids || { unlocked: [], onboarding: null };
   let aidsPages = bootstrapAids.unlocked.slice();
   let aidsOnboarding = bootstrapAids.onboarding;
-  let aidsOnboardingShownThisLoad = false;
   let aidsPanelEls = null;
   let aidsLastTrigger = null;
   let aidsPageShownDuringThisOpen = false;
@@ -200,7 +262,29 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
       if (toBtn) B.addCue(toBtn, "cue-lastmove");
     }
+    // WP10: the en passant aid's own red capture ring on the empty
+    // square the white pawn would land on -- shown immediately
+    // whenever the page opens, not only on hover/selection (this
+    // diagram has no selection at all).
+    if (page.captureRingSquare) {
+      const ringBtn = B.squareButton(squares, page.captureRingSquare);
+      if (ringBtn) B.addCue(ringBtn, "cue-ring");
+    }
     return wrap;
+  }
+
+  // WP10: the short, authored bullet list every reference page now
+  // shows in place of a derived prose paragraph (except en passant,
+  // which keeps its existing prose verbatim -- see renderAidsPage).
+  function buildAidsBullets(bulletsHe) {
+    const list = document.createElement("ul");
+    list.className = "aids-page-bullets";
+    bulletsHe.forEach(function (bulletHe) {
+      const li = document.createElement("li");
+      li.innerHTML = window.ChessNotation.wrapLtrTokens(bulletHe);
+      list.appendChild(li);
+    });
+    return list;
   }
 
   function buildAidsPanel() {
@@ -284,16 +368,18 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     if (page.kind === "board") {
       aidsPanelEls.body.appendChild(buildAidsBoard(page));
-      const explanation = document.createElement("p");
-      explanation.className = "aids-page-explanation";
-      explanation.innerHTML = window.ChessNotation.wrapLtrTokens(page.explanationHe);
-      aidsPanelEls.body.appendChild(explanation);
+      if (page.bulletsHe) {
+        aidsPanelEls.body.appendChild(buildAidsBullets(page.bulletsHe));
+      } else if (page.explanationHe) {
+        // en passant: preserve the existing prose verbatim.
+        const explanation = document.createElement("p");
+        explanation.className = "aids-page-explanation";
+        explanation.innerHTML = window.ChessNotation.wrapLtrTokens(page.explanationHe);
+        aidsPanelEls.body.appendChild(explanation);
+      }
     } else if (page.kind === "material_table") {
       aidsPanelEls.body.appendChild(buildMaterialTable(page.materialTable));
-      const note = document.createElement("p");
-      note.className = "aids-page-explanation";
-      note.textContent = page.noteHe;
-      aidsPanelEls.body.appendChild(note);
+      aidsPanelEls.body.appendChild(buildAidsBullets(page.bulletsHe));
     }
 
     const compulsory = aidsOnboarding === "prompted";
@@ -330,8 +416,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       postLesson("/session/" + num + "/lesson/aids/onboarding/advance", {}).then(function (result) {
         if (result.json && result.json.onboarding) aidsOnboarding = result.json.onboarding;
       });
-      const speech = document.querySelector(".bishop-speech");
-      if (speech) speech.innerHTML = window.ChessNotation.wrapLtrTokens(AIDS_ONBOARDING_FOLLOWUP_HE);
+      // WP10 #12-14: its own dedicated banner, not the shared
+      // .bishop-speech -- see showAidsOnboardingBanner's own comment.
+      showAidsOnboardingBanner(AIDS_ONBOARDING_FOLLOWUP_HE);
     }
   }
 
@@ -357,16 +444,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
         aidsPages.push(result.json.page);
         refreshAidsToggle();
         if (result.json.onboarding) aidsOnboarding = result.json.onboarding;
-        maybeShowAidsOnboardingPrompt();
       }
     );
   }
 
-  function maybeShowAidsOnboardingPrompt() {
-    if (aidsOnboarding !== "prompted" || aidsOnboardingShownThisLoad) return;
-    aidsOnboardingShownThisLoad = true;
-    const speech = document.querySelector(".bishop-speech");
-    if (speech) speech.innerHTML = window.ChessNotation.wrapLtrTokens(AIDS_ONBOARDING_PROMPT_HE);
+  // WP10 #12-14: the follow-up's own dedicated, persistent element
+  // (#curriculum-aids-onboarding-banner in index.html) -- never the
+  // shared .bishop-speech a pager/question/feedback renderer is using
+  // for its own real text (the pre-WP10 bug: "the mate conclusion, the
+  // first stalemate card and a question with visible answer choices
+  // can all lose their text"). See closeAidsPanel's own use of this.
+  const aidsOnboardingBanner = document.getElementById("curriculum-aids-onboarding-banner");
+  function showAidsOnboardingBanner(text) {
+    if (!aidsOnboardingBanner) return;
+    aidsOnboardingBanner.innerHTML = window.ChessNotation.wrapLtrTokens(text);
+    aidsOnboardingBanner.hidden = false;
   }
 
   // --- WP9C item 11: online tester navigation (this static pilot only --
@@ -805,6 +897,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         historyEl: built.historyEl,
         messageEl: built.messageEl,
         lastMove: content.lastMove,
+        orientation: orientation,
       }).lock();
     }
 
@@ -854,10 +947,41 @@ import { postLesson as localPostLesson } from "./local_api.js";
       demoMarkEl = cue;
     }
 
+    // WP10 #1-2: a visual-only sample of a piece already on the board
+    // (e.g. the white king shown beneath the bishop's bubble on the
+    // "find the king" card) -- shown only while its own card index is
+    // on screen, never a click target; only choosing a board square
+    // answers the question. Mirrors the demo-mark mechanic above.
+    let samplePieceEl = null;
+    function clearSamplePiece() {
+      if (samplePieceEl) {
+        samplePieceEl.remove();
+        samplePieceEl = null;
+      }
+    }
+    function showSamplePiece() {
+      clearSamplePiece();
+      const wrap = document.createElement("div");
+      wrap.className = "sample-piece";
+      const img = document.createElement("img");
+      img.src = window.ChessTutorBoard.pieceImageUrl(content.samplePiece.color, content.samplePiece.type);
+      img.alt = content.samplePieceAltHe || "";
+      wrap.appendChild(img);
+      // Directly beneath the bishop's bubble -- inserted right after
+      // it in the DOM regardless of what else has already been
+      // appended to the panel by this point.
+      built.panel.insertBefore(wrap, built.bishop.nextSibling);
+      samplePieceEl = wrap;
+    }
+
     const pager = buildPager(content.cardsHe, {
       startAtLast: viewed,
       onCardChange: function (idx) {
         registerAidUnlock(step, idx);
+        if (content.samplePiece) {
+          if (idx === content.samplePieceCardIndex) showSamplePiece();
+          else clearSamplePiece();
+        }
         if (!content.demoSquare) return;
         if (idx === content.demoSquareCardIndex) showDemoMark(content.demoSquare);
         else clearDemoMark();
@@ -984,6 +1108,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       moveExtra: function () {
         return { attempt_id: attemptId };
       },
+      orientation: orientation,
     });
     if (!alreadyUnlocked) drillInstance.lock();
 
@@ -1013,10 +1138,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // WP9A item 10: see renderIntro's identical comment.
     built.panel.insertBefore(pager, built.bishop);
 
+    // WP10 #3: unavailable until the learner deliberately restarts
+    // this exercise at least once (`content.hintUnlocked`, set only by
+    // a successful drill/reset) -- hidden entirely rather than merely
+    // disabled, so "the hint button is unavailable" is literal.
     const hintBtn = document.createElement("button");
     hintBtn.type = "button";
     hintBtn.className = "secondary-button";
     hintBtn.textContent = "רמז";
+    hintBtn.hidden = !content.hintUnlocked;
     const hintText = document.createElement("p");
     hintText.className = "lesson-hint-text";
     hintText.hidden = true;
@@ -1027,6 +1157,28 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
     built.panel.appendChild(hintBtn);
     built.panel.appendChild(hintText);
+
+    // WP10 #4: "מהלכים שבוצעו" from zero, counting only accepted
+    // moves (never selection/previews/illegal or refused attempts) --
+    // driven straight from the drill's own committed `history`, via
+    // board.js's own action stream below, so a reload can never
+    // double-count. The minimum stays undisclosed until success.
+    const moveCounter = document.createElement("p");
+    moveCounter.className = "lesson-move-counter";
+    moveCounter.setAttribute("role", "status");
+    moveCounter.setAttribute("aria-live", "polite");
+    function renderMoveCounter(moveCount, reached, minMoves) {
+      let text = "מהלכים שבוצעו: " + moveCount;
+      if (reached && typeof minMoves === "number") {
+        text += " · מספר מהלכים מינימלי אפשרי: " + minMoves;
+        if (moveCount > minMoves) {
+          text += " · נסו שוב והגיעו במספר מהלכים נמוך יותר!";
+        }
+      }
+      moveCounter.innerHTML = window.ChessNotation.wrapLtrTokens(text);
+    }
+    renderMoveCounter(content.moveCount || 0, content.state.reached, content.minMoves);
+    built.panel.appendChild(moveCounter);
 
     const taskFeedback = document.createElement("p");
     taskFeedback.className = "lesson-task-feedback";
@@ -1066,6 +1218,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
     actions.appendChild(continueBtn);
     built.panel.appendChild(actions);
     let suppressMoveCue = false;
+    // WP10 #4: the minimum is revealed by the server only on the
+    // response that actually reaches the target (see drillMove's own
+    // `min_moves`) -- never present in `content.minMoves` before then.
+    let revealedMinMoves = content.minMoves;
     drillInstance.onAction(function (action) {
       if (action.type === "legal_move") {
         suppressMoveCue = false;
@@ -1078,6 +1234,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
         continueBtn.hidden = false;
         updateResetLabel(true);
         playSound(action.cue || "success_chime");
+        if (typeof action.min_moves === "number") revealedMinMoves = action.min_moves;
+      }
+      if (action.type === "legal_move" || action.type === "target_reached") {
+        const state = drillInstance.getState();
+        renderMoveCounter(state.history.length - 1, state.reached, revealedMinMoves);
       }
       if (action.type === "illegal_attempt") {
         playSound(action.cue || "corrective");
@@ -1099,6 +1260,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       historyEl: built.historyEl,
       messageEl: built.messageEl,
       lastMove: content.lastMove,
+      orientation: orientation,
     }).lock();
     built.bishop.say(content.promptHe);
 
@@ -1146,12 +1308,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
       historyEl: built.historyEl,
       messageEl: built.messageEl,
       lastMove: content.lastMove,
+      orientation: orientation,
     }).lock();
     built.bishop.say(content.promptHe);
 
     const chosenNote = document.createElement("p");
     chosenNote.className = "pilot-move-note";
-    chosenNote.appendChild(document.createTextNode("הניחוש שנבחר: "));
+    chosenNote.appendChild(document.createTextNode("התשובה שנבחרה: "));
     const targetSpan = document.createElement("span");
     // WP8B request 4: the resolved Hebrew label (curriculum_runner.js's
     // own lookup against the original prediction options), not the
@@ -1232,6 +1395,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       historyEl: built.historyEl,
       messageEl: built.messageEl,
       lastMove: content.lastMove,
+      orientation: orientation,
     }).lock();
 
     if (content.revealSan) {
@@ -1379,6 +1543,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       hintBtn.type = "button";
       hintBtn.className = "secondary-button";
       hintBtn.textContent = "רמז";
+      // WP10 #3: see renderDrill's identical comment -- hidden, not
+      // merely disabled, until a successful play/reset.
+      hintBtn.hidden = !content.hintUnlocked;
       const hintText = document.createElement("p");
       hintText.className = "lesson-hint-text";
       hintText.hidden = true;
@@ -1428,7 +1595,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     actions.appendChild(continueBtn);
     built.panel.appendChild(actions);
 
-    const squares = B.buildGrid(built.boardDiv, "לוח משחק");
+    const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
     let focusSquare = "a1";
 
     function clearLastMoveCues() {
@@ -1490,21 +1657,42 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
     }
 
-    async function playStaged(body, learnerFrom, learnerTo, learnerCue) {
+    // WP10 #16: `awaitCompletion` is only ever true for the move that
+    // actually finishes the task -- the one case about to navigate
+    // away (location.reload(), in submitMove below) and so the one
+    // case where a fire-and-forget playSound() risks the page (and
+    // its Audio element) tearing down mid-clip. Every other call
+    // (an ordinary move, or the terminal/draw branch, which never
+    // reloads at all) keeps the original fire-and-forget behavior --
+    // unawaited, exactly as before, so normal play never feels
+    // artificially delayed.
+    async function playStaged(body, learnerFrom, learnerTo, learnerCue, awaitCompletion) {
       fen = body.learnerFen || body.fen;
       lastMove = { from: learnerFrom, to: learnerTo };
       B.clearArrow(built.boardDiv);
       render();
-      playSound(learnerCue);
+      const learnerDone = awaitCompletion ? playSoundToEnd(learnerCue) : (playSound(learnerCue), null);
 
-      if (body.opponentMove) {
-        const pauseMs = body.pauseMs || 750;
-        await wait(pauseMs);
-        fen = body.fen;
-        lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
-        render();
-        B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
-        playSound(pickMoveCue(body.opponentMove));
+      if (!body.opponentMove) {
+        if (awaitCompletion) await learnerDone;
+        return;
+      }
+
+      const pauseMs = body.pauseMs || 750;
+      await wait(pauseMs);
+      fen = body.fen;
+      lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
+      render();
+      B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
+      const opponentCue = pickMoveCue(body.opponentMove);
+      if (awaitCompletion) {
+        // WP7 items 27/29's own "hold the reply visible for a moment"
+        // and #16's "play the cue to its natural end" are two
+        // independent floors on the same wait -- satisfy both, not
+        // whichever happens to be longer by accident.
+        await Promise.all([learnerDone, playSoundToEnd(opponentCue), wait(1500)]);
+      } else {
+        playSound(opponentCue);
       }
     }
 
@@ -1548,12 +1736,16 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const learnerCue = body.completed
         ? body.checkmate ? "checkmate" : "success_chime"
         : pickMoveCue({ check: body.check, capture: body.capture });
-      await playStaged(body, fromSquare, toSquare, learnerCue);
+      // WP10 #16: await full playback only for the move that actually
+      // completes the task -- the one about to reload the page below.
+      await playStaged(body, fromSquare, toSquare, learnerCue, body.completed);
 
       if (body.completed) {
         gameOver = true;
         taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
-        if (body.opponentMove) await wait(1500);
+        // playStaged (above) has already held this screen until the
+        // success cue (and, when there was one, the opponent's own
+        // reply cue) finished playing -- see its own comment.
         location.reload();
         return;
       }
@@ -1611,7 +1803,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
       if (arrows[event.key]) {
         event.preventDefault();
-        focusSquare = B.moveFocus(squares, focusSquare, arrows[event.key][0], arrows[event.key][1]);
+        focusSquare = B.moveFocus(squares, focusSquare, arrows[event.key][0], arrows[event.key][1], orientation);
         B.setRovingFocus(squares, focusSquare);
         B.squareButton(squares, focusSquare).focus();
       } else if (event.key === "Enter" || event.key === " ") {
@@ -1640,5 +1832,4 @@ import { postLesson as localPostLesson } from "./local_api.js";
     p.textContent = "תוכן הפרק אינו זמין בגרסה זו.";
     root.appendChild(p);
   }
-  maybeShowAidsOnboardingPrompt();
 })();
