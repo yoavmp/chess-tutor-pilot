@@ -1640,7 +1640,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
     const continueBtn = primaryButton("המשך לשלב הבא");
     continueBtn.hidden = !content.completed;
-    continueBtn.addEventListener("click", function () {
+    // WP12 #4: see app/static/js/curriculum.js's identical comment --
+    // Continue itself is never gated on the pending success cue; only
+    // the actual advance (a full-page reload) waits for it, so a
+    // prompt click still lets the cue finish once.
+    let pendingSuccessAudio = null;
+    continueBtn.addEventListener("click", async function () {
+      continueBtn.disabled = true;
+      if (pendingSuccessAudio) await pendingSuccessAudio;
       advanceOrShowError(built.panel, continueBtn);
     });
     actions.appendChild(resetBtn);
@@ -1709,25 +1716,29 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
     }
 
-    // WP10 #16: `awaitCompletion` is only ever true for the move that
-    // actually finishes the task -- the one case about to navigate
-    // away (location.reload(), in submitMove below) and so the one
-    // case where a fire-and-forget playSound() risks the page (and
-    // its Audio element) tearing down mid-clip. Every other call
-    // (an ordinary move, or the terminal/draw branch, which never
-    // reloads at all) keeps the original fire-and-forget behavior --
-    // unawaited, exactly as before, so normal play never feels
-    // artificially delayed.
-    async function playStaged(body, learnerFrom, learnerTo, learnerCue, awaitCompletion) {
+    function drawRevealDiagonal() {
+      if (!content.revealDiagonal) return;
+      B.drawArrow(built.boardDiv, squares, content.revealDiagonal.from, content.revealDiagonal.to);
+    }
+
+    // WP12 #4: resolves as soon as the final visual state is on screen
+    // (immediately for a completing move with no reply; right after
+    // the staged reply/arrow for one with a reply) -- never gated on
+    // any cue actually finishing. It hands back the still-pending cue-
+    // completion promise(s) in an `audioDone` field -- *not* as its
+    // own return value, since an `async function` that directly
+    // returns a thenable has the caller's own `await` follow it too
+    // (the exact bug this fix removes). See app/static/js/
+    // curriculum.js's identical function.
+    async function playStaged(body, learnerFrom, learnerTo, learnerCue) {
       fen = body.learnerFen || body.fen;
       lastMove = { from: learnerFrom, to: learnerTo };
       B.clearArrow(built.boardDiv);
       render();
-      const learnerDone = awaitCompletion ? playSoundToEnd(learnerCue) : (playSound(learnerCue), null);
+      const learnerDone = playSoundToEnd(learnerCue);
 
       if (!body.opponentMove) {
-        if (awaitCompletion) await learnerDone;
-        return;
+        return { audioDone: learnerDone };
       }
 
       const pauseMs = body.pauseMs || 750;
@@ -1736,16 +1747,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
       lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
       render();
       B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
-      const opponentCue = pickMoveCue(body.opponentMove);
-      if (awaitCompletion) {
-        // WP7 items 27/29's own "hold the reply visible for a moment"
-        // and #16's "play the cue to its natural end" are two
-        // independent floors on the same wait -- satisfy both, not
-        // whichever happens to be longer by accident.
-        await Promise.all([learnerDone, playSoundToEnd(opponentCue), wait(1500)]);
-      } else {
-        playSound(opponentCue);
-      }
+      const opponentDone = playSoundToEnd(pickMoveCue(body.opponentMove));
+      return { audioDone: Promise.all([learnerDone, opponentDone]) };
     }
 
     async function submitMove(toSquare, promotion) {
@@ -1788,17 +1791,20 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const learnerCue = body.completed
         ? body.checkmate ? "checkmate" : "success_chime"
         : pickMoveCue({ check: body.check, capture: body.capture });
-      // WP10 #16: await full playback only for the move that actually
-      // completes the task -- the one about to reload the page below.
-      await playStaged(body, fromSquare, toSquare, learnerCue, body.completed);
+      // WP12 #4: resolves the instant the final visual state is on
+      // screen; never waits for the cue itself.
+      const { audioDone } = await playStaged(body, fromSquare, toSquare, learnerCue);
 
       if (body.completed) {
         gameOver = true;
         taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
-        // playStaged (above) has already held this screen until the
-        // success cue (and, when there was one, the opponent's own
-        // reply cue) finished playing -- see its own comment.
-        location.reload();
+        content.revealDiagonal = body.revealDiagonal || null;
+        drawRevealDiagonal();
+        // The first success render enables Continue immediately; the
+        // actual advance (a full-page reload) is the one place that
+        // still needs the cue to finish -- see its click handler above.
+        pendingSuccessAudio = audioDone;
+        continueBtn.hidden = false;
         return;
       }
 
@@ -1866,6 +1872,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     B.setRovingFocus(squares, focusSquare);
     render();
+    if (content.completed) drawRevealDiagonal();
   }
 
   const RENDERERS = {

@@ -129,10 +129,15 @@ function nearMissMessageHe(fen, config) {
   return config.no_check_message_he || "זה מהלך חוקי, אבל הוא אינו נותן שח ומט. עיינו בלוח ונסו שוב.";
 }
 
-function terminalMessageHe(config, terminal, fen) {
+function terminalMessageHe(config, terminal, fen, piece) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
   if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
+  // WP12 #2 ("give check in one move"): mirrors
+  // app/curriculum_runner.py's `_terminal_message_he` exactly.
+  if (terminal === "no_check") {
+    return piece === "B" ? config.bishop_miss_message_he : config.king_miss_message_he;
+  }
   return null;
 }
 
@@ -299,6 +304,15 @@ function saveState() {
 export function init(curriculumData) {
   cur = curriculumData;
   state = loadState();
+  // WP12 #3: a retired checkpoint (e.g. the removed knight
+  // introduction) resolves transparently to its replacement, persisted
+  // right away -- mirrors app/curriculum_runner.py's
+  // `resolve_checkpoint`/`_require_real_attempt` redirect.
+  const redirects = cur.RETIRED_CHECKPOINT_REDIRECTS || {};
+  if (redirects[state.step]) {
+    state.step = redirects[state.step];
+    saveState();
+  }
 }
 
 export function resetAll() {
@@ -476,8 +490,12 @@ export function buildBootstrap() {
       completed,
       run: typeof phase.run === "number" ? phase.run : 1,
       successMessageHe: completed ? config.success_message_he : null,
+      // WP12 #2: see app/curriculum_runner.py's identical field.
+      revealDiagonal: completed ? config.reveal_diagonal || null : null,
       terminal,
-      terminalMessageHe: terminal ? terminalMessageHe(config, terminal, playState.fen) : null,
+      terminalMessageHe: terminal
+        ? terminalMessageHe(config, terminal, playState.fen, playState.terminal_piece)
+        : null,
       lastMove: playState.last_move || null,
       viewed: Boolean(phase.viewed),
       // WP9A item 2: the play_task counterpart of a drill's own preview
@@ -776,6 +794,15 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       // actually happened, then must retry manually.
       terminalReason = "no_mate";
     }
+  } else if (accept.type === "check") {
+    // WP12 #2 ("give check in one move"): any legal move is applied;
+    // success is simply "does the resulting position give check" --
+    // no opponent reply, no stalemate possible from this fixture.
+    if (result.check) {
+      completed = true;
+    } else {
+      terminalReason = "no_check";
+    }
   } else {
     completed = true;
     if (config.opponent_reply) {
@@ -795,14 +822,19 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   if (terminalReason) {
     state.phase = {
       ...state.phase,
-      play: { fen: newFen, completed: false, terminal: terminalReason, last_move: lastMove },
+      play: {
+        fen: newFen, completed: false, terminal: terminalReason, last_move: lastMove,
+        // WP12 #2: which piece the learner just moved -- so a
+        // resumed/refreshed page's terminal message matches the live one.
+        terminal_piece: result.piece,
+      },
       run,
     };
     saveState();
     return ok({
       applied: true,
       terminal: terminalReason,
-      message_he: terminalMessageHe(config, terminalReason, newFen) || "",
+      message_he: terminalMessageHe(config, terminalReason, newFen, result.piece) || "",
       fen: newFen,
       learnerFen,
       run,
@@ -830,6 +862,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     pauseMs,
     checkmate: Boolean(result.checkmate),
     successMessageHe: completed ? config.success_message_he : null,
+    // WP12 #2: see build_bootstrap's identical field.
+    revealDiagonal: completed ? config.reveal_diagonal || null : null,
   });
 }
 

@@ -730,7 +730,8 @@
   direction: rtl; /* reassert Hebrew reading order inside the physically-right column */
   text-align: right;
   flex: 0 0 auto;
-  width: min(380px, 40%);
+  /* WP12 #6: see app/static/css/board.css's identical rule/comment. */
+  width: min(408px, 40%);
   min-width: 260px;
   height: 100%;
   overflow-y: auto;
