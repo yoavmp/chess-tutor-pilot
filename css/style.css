@@ -226,3 +226,15 @@ input:focus-visible,
     padding: 18px;
   }
 }
+
+/* WP13: the learner-facing chapter picker -- two equal buttons. */
+.chapter-picker-options {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 16px;
+}
+
+.chapter-picker-options .primary-button {
+  flex: 1 1 0;
+}

@@ -9,12 +9,19 @@ import * as de from "./drill_engine.js";
 import * as ce from "./chess_engine.js";
 import * as ne from "./notation_explain.js";
 
-const STORAGE_KEY = "chessTutorPilotState";
+// WP13: Chapter 1 keeps its original, unprefixed key unchanged (so an
+// in-progress Chapter-1 session already in a learner's sessionStorage
+// is unaffected and "remains reachable" exactly as before); Chapter 2
+// gets its own distinct key so switching chapters never reads the
+// other chapter's saved step/phase shape.
+const STORAGE_KEY_CHAPTER1 = "chessTutorPilotState";
+const STORAGE_KEY_CHAPTER2 = "chessTutorPilotState_chapter2";
 const EXPLAIN_SUFFIX = "_explain";
 const FEEDBACK_SUFFIX = "_feedback";
 
 let cur = null;
 let state = null;
+let storageKey = STORAGE_KEY_CHAPTER1;
 
 function nextStepAfter(step) {
   const idx = cur.STEP_ORDER.indexOf(step);
@@ -98,6 +105,19 @@ function seedPhaseState(step) {
   if (config.kind === "intro") {
     return { viewed: false };
   }
+  // WP13: see app/curriculum_runner.py's identically-named branches.
+  if (config.kind === "piece_inspector") {
+    return { viewed: false, inspected: [], previewed: [] };
+  }
+  if (config.kind === "single_choice") {
+    return { viewed: false };
+  }
+  if (config.kind === "guided_game") {
+    return {
+      guided: { fen: config.fen, turn_index: 0, completed: false, last_move: null },
+      run: 1, viewed: false, hint_unlocked: false,
+    };
+  }
   return {};
 }
 
@@ -129,10 +149,18 @@ function nearMissMessageHe(fen, config) {
   return config.no_check_message_he || "זה מהלך חוקי, אבל הוא אינו נותן שח ומט. עיינו בלוח ונסו שוב.";
 }
 
-function terminalMessageHe(config, terminal, fen, piece) {
+function terminalMessageHe(config, terminal, fen, piece, square) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
   if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
+  // WP13: dual-predicate / safe-square tasks -- mirrors
+  // app/curriculum_runner.py's identically-named branches exactly.
+  if (terminal === "not_developed") return config.not_developed_message_he;
+  if (terminal === "no_new_threat") return config.no_new_threat_message_he;
+  if (terminal === "unsafe_square") {
+    const template = config.unsafe_message_he_template;
+    return template && square ? template.replace("{square}", square) : config.unsafe_message_he;
+  }
   // WP12 #2 ("give check in one move"): mirrors
   // app/curriculum_runner.py's `_terminal_message_he` exactly.
   if (terminal === "no_check") {
@@ -141,14 +169,16 @@ function terminalMessageHe(config, terminal, fen, piece) {
   return null;
 }
 
+// WP13: returns the matched move object (not just a bool) so a
+// per-move `opponent_reply`/`success_message_he` override (the guided
+// game's Bc4-or-Bb5 turn) can take priority over the step-level ones.
 function matchAcceptMove(accept, fromSq, toSq, promotion) {
-  if (accept.type !== "exact") return false;
+  if (accept.type !== "exact") return null;
   for (const m of accept.moves) {
     if (m.from !== fromSq || m.to !== toSq) continue;
-    if (m.any_promotion) return true;
-    if ((promotion || null) === (m.promotion || null)) return true;
+    if (m.any_promotion || (promotion || null) === (m.promotion || null)) return m;
   }
-  return false;
+  return null;
 }
 
 // --- WP9B: progressive Hebrew reference pages (עזרים) -------------------
@@ -203,6 +233,11 @@ function aidContent(aidId) {
   // STEP_EN_PASSANT_DEMO (now the Black-mirrored live exercise).
   const aid = aidById(aidId);
   const bulletsHe = aid.bullets_he;
+  // WP13: a boardless reference page ("עקרונות הפתיחה") -- checked
+  // before the by-id chain below, which assumes a Chapter-1-only id.
+  if (aid.kind === "bullets") {
+    return { kind: "bullets", bulletsHe };
+  }
   const config = cur.STEPS[aid.unlock_step];
   if (aidId === "mate") {
     return { kind: "board", boardFen: config.board_fen, bulletsHe };
@@ -278,7 +313,7 @@ function normalizeLegacyDrillState(drillState) {
 
 function loadState() {
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(storageKey);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.phase && parsed.phase.drill) {
@@ -295,14 +330,20 @@ function loadState() {
 
 function saveState() {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    sessionStorage.setItem(storageKey, JSON.stringify(state));
   } catch {
     // Same as above -- nothing to persist to, nothing breaks.
   }
 }
 
-export function init(curriculumData) {
-  cur = curriculumData;
+// WP13: `chapter` selects both which content object populates `cur`
+// (Chapter 1's own top-level fields, or `curriculumData.chapter2`) and
+// which storage key this session's progress is kept under -- see the
+// module-level constants' own comment on why Chapter 1's key is
+// unchanged.
+export function init(curriculumData, chapter = "chapter1") {
+  cur = chapter === "chapter2" ? curriculumData.chapter2 : curriculumData;
+  storageKey = chapter === "chapter2" ? STORAGE_KEY_CHAPTER2 : STORAGE_KEY_CHAPTER1;
   state = loadState();
   // WP12 #3: a retired checkpoint (e.g. the removed knight
   // introduction) resolves transparently to its replacement, persisted
@@ -312,6 +353,26 @@ export function init(curriculumData) {
   if (redirects[state.step]) {
     state.step = redirects[state.step];
     saveState();
+  }
+}
+
+// WP13: lets app.js's chapter picker decide, without guessing, whether
+// an in-progress Chapter 1 or Chapter 2 session already exists in this
+// browser tab (so a reload mid-lesson resumes directly, same as
+// before the picker existed, instead of showing it again).
+export function hasChapter2Progress() {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY_CHAPTER2) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function hasChapter1Progress() {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY_CHAPTER1) !== null;
+  } catch {
+    return false;
   }
 }
 
@@ -381,12 +442,20 @@ export function buildBootstrap() {
       // drill/play_task's hint already is.
       hintHe: config.hint_he || null,
     };
+    // WP13: a worked-example replay (or a static highlight-only card)
+    // shows a different board per card index.
+    if ("card_board_fens" in config) content.cardBoardFens = config.card_board_fens;
+    if ("card_last_moves" in config) content.cardLastMoves = config.card_last_moves;
+    if ("highlight_squares" in config) content.highlightSquares = config.highlight_squares;
     if ("find_square" in config) {
       content.found = Boolean((phase.intro || {}).found);
       content.findSquare = config.find_square;
       content.wrongMessageHe = config.wrong_message_he;
       content.foundMessageHe = config.found_message_he;
       content.foundSound = config.found_sound || "success_chime";
+      if (config.found_reveal_diagonal) {
+        content.foundRevealDiagonal = (phase.intro || {}).found ? config.found_reveal_diagonal : null;
+      }
     }
     if ("demo_square" in config) {
       content.demoSquare = config.demo_square;
@@ -489,12 +558,14 @@ export function buildBootstrap() {
       fen: playState.fen,
       completed,
       run: typeof phase.run === "number" ? phase.run : 1,
-      successMessageHe: completed ? config.success_message_he : null,
+      // WP13: prefer a persisted per-move override (the guided game's
+      // Bc4-or-Bb5 turn) over the step-level default.
+      successMessageHe: completed ? playState.success_message_he || config.success_message_he : null,
       // WP12 #2: see app/curriculum_runner.py's identical field.
       revealDiagonal: completed ? config.reveal_diagonal || null : null,
       terminal,
       terminalMessageHe: terminal
-        ? terminalMessageHe(config, terminal, playState.fen, playState.terminal_piece)
+        ? terminalMessageHe(config, terminal, playState.fen, playState.terminal_piece, playState.terminal_square)
         : null,
       lastMove: playState.last_move || null,
       viewed: Boolean(phase.viewed),
@@ -502,6 +573,56 @@ export function buildBootstrap() {
       // card (WP8A request 1).
       previewCardIndex: config.preview_card_index !== undefined ? config.preview_card_index : null,
       // WP10 #3: locked until a deliberate restart.
+      hintUnlocked: Boolean(phase.hint_unlocked),
+    };
+  } else if (kind === "piece_inspector") {
+    const required = config.required_squares || [];
+    const previewPairs = config.preview_pairs || {};
+    const inspected = phase.inspected || [];
+    const previewed = phase.previewed || [];
+    const allPreviewTargets = new Set(Object.values(previewPairs).flat());
+    payload.content = {
+      cardsHe: config.cards_he,
+      boardFen: config.board_fen,
+      legendHe: config.legend_he || null,
+      hintHe: config.hint_he || null,
+      viewed: Boolean(phase.viewed),
+      requiredSquares: required,
+      inspected,
+      allInspected: Boolean(required.length) && required.every((sq) => inspected.includes(sq)),
+      previewPairs,
+      previewed,
+      allPreviewed: allPreviewTargets.size > 0 && [...allPreviewTargets].every((sq) => previewed.includes(sq)),
+    };
+  } else if (kind === "single_choice") {
+    const reflection = state.reflections[step] || {};
+    const answered = "chosenOptionId" in reflection;
+    payload.content = {
+      boardFen: config.board_fen || null,
+      promptHe: config.prompt_he,
+      options: config.options,
+      answered,
+      chosenOptionId: answered ? reflection.chosenOptionId : null,
+      correct: answered ? reflection.correct : null,
+      feedbackHe: answered ? config.feedback_he[reflection.correct ? "T" : "F"] : null,
+      allowSwitching: true,
+    };
+  } else if (kind === "guided_game") {
+    const game = phase.guided || seedPhaseState(step).guided;
+    const turnIndex = game.turn_index || 0;
+    const turns = config.turns;
+    const currentTurn = turnIndex < turns.length ? turns[turnIndex] : null;
+    const hints = config.hint_by_turn_he || [];
+    payload.content = {
+      fen: game.fen,
+      completed: Boolean(game.completed),
+      turnIndex,
+      totalTurns: turns.length,
+      instructionHe: currentTurn ? currentTurn.instruction_he : null,
+      lastMove: game.last_move || null,
+      hintHe: turnIndex < hints.length ? hints[turnIndex] : null,
+      run: typeof phase.run === "number" ? phase.run : 1,
+      viewed: Boolean(phase.viewed),
       hintUnlocked: Boolean(phase.hint_unlocked),
     };
   } else if (kind === "done") {
@@ -524,7 +645,10 @@ export function advance({ from_step: fromStep }) {
   if (currentStep !== fromStep) return ok({ applied: false, step: currentStep });
 
   const config = cur.STEPS[currentStep];
-  if (!config || !["intro", "drill", "play_task", "done"].includes(config.kind)) {
+  const ADVANCING_KINDS = [
+    "intro", "drill", "play_task", "done", "piece_inspector", "single_choice", "guided_game",
+  ];
+  if (!config || !ADVANCING_KINDS.includes(config.kind)) {
     return bad("no such transition");
   }
 
@@ -532,7 +656,10 @@ export function advance({ from_step: fromStep }) {
   // actual advance operation -- every required bubble must have been
   // displayed, in order, before "המשך לשלב הבא" is honored, regardless
   // of whether the step also has its own task.
-  if (["intro", "drill", "play_task"].includes(config.kind) && !state.phase.viewed) {
+  if (
+    ["intro", "drill", "play_task", "piece_inspector", "single_choice", "guided_game"].includes(config.kind) &&
+    !state.phase.viewed
+  ) {
     return bad("instructions not yet viewed");
   }
   if (config.kind === "intro" && "find_square" in config) {
@@ -543,6 +670,23 @@ export function advance({ from_step: fromStep }) {
   }
   if (config.kind === "play_task") {
     if (!(state.phase.play || {}).completed) return bad("task not finished yet");
+  }
+  if (config.kind === "piece_inspector") {
+    const required = config.required_squares || [];
+    const previewTargets = new Set(Object.values(config.preview_pairs || {}).flat());
+    const inspected = state.phase.inspected || [];
+    const previewed = state.phase.previewed || [];
+    const inspectedOk = required.every((sq) => inspected.includes(sq));
+    const previewedOk = [...previewTargets].every((sq) => previewed.includes(sq));
+    if (!inspectedOk || !previewedOk) return bad("inspection not finished yet");
+  }
+  if (config.kind === "single_choice") {
+    if (!("chosenOptionId" in (state.reflections[currentStep] || {}))) {
+      return bad("question not answered yet");
+    }
+  }
+  if (config.kind === "guided_game") {
+    if (!(state.phase.guided || {}).completed) return bad("guided game not finished yet");
   }
 
   const newStep = nextStepAfter(currentStep);
@@ -562,7 +706,7 @@ export function markViewed({ step }) {
   const current = state.step;
   if (step !== current) return ok({ applied: false, step: current });
   const config = cur.STEPS[current];
-  if (!config || !["intro", "drill", "play_task"].includes(config.kind)) {
+  if (!config || !["intro", "drill", "play_task", "piece_inspector", "single_choice", "guided_game"].includes(config.kind)) {
     return ok({ applied: false, step: current });
   }
   if (!state.phase.viewed) {
@@ -628,9 +772,15 @@ export function findSquare({ square }) {
   const correct = square === config.find_square;
   const occupant = square ? ce.pieceAt(config.board_fen, square) : null;
 
+  // WP13: Chapter 2 has no per-piece wrong-click catalog of its own
+  // (its find_square steps name a specific piece or square, not
+  // always the king) -- its own generic `wrong_message_he` always
+  // applies, mirroring app/curriculum2.py's own `describe_wrong_click`
+  // stub.
+  const isChapter2 = cur.REAL_SESSION_NUMBER === 2;
   let messageHe;
   if (correct) messageHe = config.found_message_he;
-  else if (occupant) messageHe = describeWrongClick(occupant.type, occupant.color);
+  else if (occupant && !isChapter2) messageHe = describeWrongClick(occupant.type, occupant.color);
   else messageHe = config.wrong_message_he;
 
   if (correct) {
@@ -638,7 +788,13 @@ export function findSquare({ square }) {
     saveState();
   }
 
-  return ok({ correct, message_he: messageHe });
+  return ok({
+    correct,
+    message_he: messageHe,
+    // WP13: the live success response carries its own reveal data --
+    // see app/curriculum_runner.py's identical field.
+    found_reveal_diagonal: correct ? config.found_reveal_diagonal || null : null,
+  });
 }
 
 // Direct port of app/curriculum.py's describe_wrong_click -- names
@@ -749,7 +905,12 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   const fen = playState.fen;
   const accept = config.accept;
 
-  if (accept.type === "exact" && !matchAcceptMove(accept, fromSq, toSq, promotion)) {
+  const matchedMove = matchAcceptMove(accept, fromSq, toSq, promotion);
+  // WP13: "safe_square" can optionally pin the exercise to one named
+  // piece -- a legal move of any *other* piece is the same "allow it,
+  // then correct after the fact" wrong-task path as "exact".
+  const wrongPiece = accept.type === "safe_square" && accept.from && fromSq !== accept.from;
+  if ((accept.type === "exact" && matchedMove === null) || wrongPiece) {
     try {
       ce.applyMove(fen, fromSq, toSq, promotion || null);
     } catch (exc) {
@@ -803,10 +964,51 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     } else {
       terminalReason = "no_check";
     }
+  } else if (accept.type === "develop_and_attack") {
+    // WP13: mirrors app/curriculum_runner.py's identically-named
+    // branch exactly -- see chess_engine.js's controlsSquare.
+    const homeSquares = new Set(accept.home_squares || []);
+    const developed = homeSquares.has(fromSq);
+    const threatens = ce.controlsSquare(newFen, toSq, accept.target_square);
+    if (developed && threatens) {
+      completed = true;
+      if (config.opponent_reply) {
+        const reply = config.opponent_reply;
+        const oppResult = ce.applyMove(newFen, reply.from, reply.to, reply.promotion || null);
+        newFen = oppResult.fen;
+        opponentMove = {
+          from: reply.from, to: reply.to, san: oppResult.san,
+          capture: oppResult.capture, check: oppResult.check, checkmate: oppResult.checkmate,
+        };
+      }
+    } else if (!developed) {
+      terminalReason = "not_developed";
+    } else {
+      terminalReason = "no_new_threat";
+    }
+  } else if (accept.type === "safe_square") {
+    // WP13: "move this piece somewhere the opponent cannot immediately
+    // recapture it."
+    if (ce.anyEnemyControls(newFen, result.color, toSq)) {
+      terminalReason = "unsafe_square";
+    } else {
+      completed = true;
+    }
   } else {
     completed = true;
-    if (config.opponent_reply) {
-      const [oppFrom, oppTo, oppPromo] = ce.chooseLocalReply(newFen);
+    // WP13: a matched "exact" move's own per-move override takes
+    // priority over the step-level `opponent_reply` (the guided game's
+    // Bc4-or-Bb5 turn, each with its own distinct reply).
+    const replyConfig = (matchedMove && matchedMove.opponent_reply) || config.opponent_reply;
+    if (replyConfig) {
+      let oppFrom, oppTo, oppPromo;
+      if (replyConfig.from) {
+        oppFrom = replyConfig.from;
+        oppTo = replyConfig.to;
+        oppPromo = replyConfig.promotion || null;
+      } else {
+        [oppFrom, oppTo, oppPromo] = ce.chooseLocalReply(newFen);
+      }
       const oppResult = ce.applyMove(newFen, oppFrom, oppTo, oppPromo);
       newFen = oppResult.fen;
       opponentMove = {
@@ -827,6 +1029,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         // WP12 #2: which piece the learner just moved -- so a
         // resumed/refreshed page's terminal message matches the live one.
         terminal_piece: result.piece,
+        // WP13: the destination square, for `unsafe_square`'s own
+        // templated message.
+        terminal_square: toSq,
       },
       run,
     };
@@ -834,7 +1039,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     return ok({
       applied: true,
       terminal: terminalReason,
-      message_he: terminalMessageHe(config, terminalReason, newFen, result.piece) || "",
+      message_he: terminalMessageHe(config, terminalReason, newFen, result.piece, toSq) || "",
       fen: newFen,
       learnerFen,
       run,
@@ -846,7 +1051,18 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     });
   }
 
-  state.phase = { ...state.phase, play: { fen: newFen, completed, last_move: lastMove }, run };
+  // WP13: a matched "exact" move's own per-move success message (the
+  // guided game's Bc4-or-Bb5 turn) takes priority over the step-level
+  // one -- persisted so a refresh/resume after completion still shows
+  // the branch-specific text.
+  const successMessageHe = completed
+    ? (matchedMove && matchedMove.success_message_he) || config.success_message_he
+    : null;
+  state.phase = {
+    ...state.phase,
+    play: { fen: newFen, completed, last_move: lastMove, success_message_he: successMessageHe },
+    run,
+  };
   saveState();
 
   return ok({
@@ -861,7 +1077,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     opponentMove,
     pauseMs,
     checkmate: Boolean(result.checkmate),
-    successMessageHe: completed ? config.success_message_he : null,
+    successMessageHe,
     // WP12 #2: see build_bootstrap's identical field.
     revealDiagonal: completed ? config.reveal_diagonal || null : null,
   });
@@ -894,6 +1110,165 @@ export function playReset({ from_run: fromRun }) {
   };
   saveState();
   return ok({ applied: true, run: newRun, fen: newFen });
+}
+
+// WP13: a `piece_inspector` card's "click a piece, see what it
+// controls" action -- never mutates the actual board (this kind has
+// no `play`/`drill` phase at all).
+export function inspectSquare({ square }) {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "piece_inspector") return ok({ applied: false, step });
+
+  const fen = config.board_fen;
+  const occupant = square ? ce.pieceAt(fen, square) : null;
+  if (!occupant) return bad("no piece on that square");
+
+  const control = ce.controlSet(fen, square);
+  const inspected = Array.from(new Set([...(state.phase.inspected || []), square]));
+  state.phase = { ...state.phase, inspected };
+  saveState();
+
+  const required = config.required_squares || [];
+  return ok({
+    square, piece: occupant, control, inspected,
+    allInspected: Boolean(required.length) && required.every((sq) => inspected.includes(sq)),
+  });
+}
+
+// WP13: a `piece_inspector` card's non-committing branch preview --
+// never applies a move, never advances anything scored; see
+// chess_engine.js's `controlSet` hypothetical-move guarantee.
+export function previewBranch({ from: fromSq, to: toSq }) {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "piece_inspector") return ok({ applied: false, step });
+
+  const previewPairs = config.preview_pairs || {};
+  const allowed = previewPairs[fromSq] || [];
+  if (!allowed.includes(toSq)) return bad("not a previewable branch for this card");
+
+  let control;
+  try {
+    control = ce.controlSet(config.board_fen, fromSq, toSq);
+  } catch (exc) {
+    return bad(String(exc.message || exc));
+  }
+
+  const previewed = Array.from(new Set([...(state.phase.previewed || []), toSq]));
+  state.phase = { ...state.phase, previewed };
+  saveState();
+
+  const allTargets = new Set(Object.values(previewPairs).flat());
+  return ok({
+    from: fromSq, to: toSq, control, previewed,
+    allPreviewed: allTargets.size > 0 && [...allTargets].every((sq) => previewed.includes(sq)),
+  });
+}
+
+// WP13: one-shot scored multiple choice with no separate reason phase.
+export function singleChoiceSubmit({ option_id: optionId }) {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "single_choice") return ok({ applied: false, step });
+
+  const existing = state.reflections[step];
+  if (existing && "chosenOptionId" in existing) {
+    return ok({ applied: true, correct: existing.correct, feedback_he: config.feedback_he[existing.correct ? "T" : "F"] });
+  }
+
+  if (!config.options.some((opt) => opt.id === optionId)) return bad("unknown option_id");
+  const correct = optionId === config.accepted;
+  state.reflections = { ...state.reflections, [step]: { chosenOptionId: optionId, correct } };
+  saveState();
+
+  return ok({
+    applied: true, correct,
+    cue: correct ? "success_chime" : "corrective",
+    feedback_he: config.feedback_he[correct ? "T" : "F"],
+  });
+}
+
+// WP13: one accepted move of the four-move guided opening -- see
+// app/curriculum_runner.py's `guided_move` docstring for why this
+// isn't just another `play_task` accept type (a turn can accept more
+// than one named branch, each with its own reply/message, and the
+// *next* turn continues from whichever branch was actually played).
+export function guidedMove({ from: fromSq, to: toSq, promotion }) {
+  if (!fromSq || !toSq) return bad("from and to are required");
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "guided_game") return ok({ applied: false, step });
+
+  const game = state.phase.guided || seedPhaseState(step).guided;
+  const turnIndex = game.turn_index || 0;
+  const turns = config.turns;
+  if (turnIndex >= turns.length) return ok({ applied: false, step });
+  const turn = turns[turnIndex];
+  const fen = game.fen;
+
+  const accepted = turn.accept.find((m) => m.from === fromSq && m.to === toSq);
+  if (!accepted) {
+    try {
+      ce.applyMove(fen, fromSq, toSq, promotion || null);
+    } catch (exc) {
+      return { status: 409, json: { legal: false, error: String(exc.message || exc) } };
+    }
+    return ok({
+      applied: false, wrongTask: true,
+      message_he: turn.wrong_task_message_he || config.wrong_task_message_he || "", fen,
+    });
+  }
+
+  const result = ce.applyMove(fen, fromSq, toSq, promotion || null);
+  let newFen = result.fen;
+  let opponentMove = null;
+  const reply = accepted.reply || turn.reply;
+  if (reply) {
+    const oppResult = ce.applyMove(newFen, reply.from, reply.to, reply.promotion || null);
+    newFen = oppResult.fen;
+    opponentMove = {
+      from: reply.from, to: reply.to, san: oppResult.san,
+      capture: oppResult.capture, check: oppResult.check,
+    };
+  }
+
+  const messageHe = accepted.message_he || turn.message_he || "";
+  const newTurnIndex = turnIndex + 1;
+  const finished = newTurnIndex >= turns.length;
+  const lastMove = opponentMove || { from: fromSq, to: toSq };
+  const newGame = { fen: newFen, turn_index: newTurnIndex, completed: finished, last_move: lastMove };
+  state.phase = { ...state.phase, guided: newGame };
+  saveState();
+
+  const nextTurn = newTurnIndex < turns.length ? turns[newTurnIndex] : null;
+  const hints = config.hint_by_turn_he || [];
+  return ok({
+    applied: true, legal: true, fen: newFen, san: result.san,
+    opponentMove, messageHe,
+    turnIndex: newTurnIndex, totalTurns: turns.length, completed: finished,
+    nextInstructionHe: nextTurn ? nextTurn.instruction_he : null,
+    nextHintHe: newTurnIndex < hints.length ? hints[newTurnIndex] : null,
+    pauseMs: opponentMove ? 750 : null,
+  });
+}
+
+export function guidedReset({ from_run: fromRun }) {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "guided_game") return ok({ applied: false, step });
+
+  const currentRun = typeof state.phase.run === "number" ? state.phase.run : 1;
+  if (fromRun !== null && fromRun !== undefined && Number(fromRun) !== currentRun) {
+    const game = state.phase.guided || {};
+    return ok({ applied: false, run: currentRun, fen: game.fen });
+  }
+
+  const newRun = currentRun + 1;
+  const newGame = { fen: config.fen, turn_index: 0, completed: false, last_move: null };
+  state.phase = { ...state.phase, guided: newGame, run: newRun, hint_unlocked: true };
+  saveState();
+  return ok({ applied: true, run: newRun, fen: newGame.fen });
 }
 
 export function predict({ option_id: optionId }) {

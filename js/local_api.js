@@ -22,6 +22,12 @@ const LESSON_HANDLERS = {
   "aids/unlock": runner.aidsUnlock,
   "aids/onboarding/advance": runner.aidsOnboardingAdvance,
   "tester/jump": runner.testerJump,
+  // WP13: Chapter 2's new kinds/accept-types.
+  inspect: runner.inspectSquare,
+  preview: runner.previewBranch,
+  "guided/move": runner.guidedMove,
+  "guided/reset": runner.guidedReset,
+  "single_choice/submit": runner.singleChoiceSubmit,
 };
 
 // /session/<num>/lesson/event (the analytics beacon) is deliberately

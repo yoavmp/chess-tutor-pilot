@@ -20,6 +20,23 @@ const passwordInput = document.getElementById("password");
 const errorEl = document.getElementById("password-error");
 const lessonShell = document.getElementById("lesson-shell");
 const finishedShell = document.getElementById("finished-shell");
+const chapterPicker = document.getElementById("chapter-picker");
+const chapterPicker1Btn = document.getElementById("chapter-picker-1");
+const chapterPicker2Btn = document.getElementById("chapter-picker-2");
+const lessonHeaderTitle = document.getElementById("lesson-header-title");
+const finishedMessage = document.getElementById("finished-message");
+
+// WP13: which chapter title names what, shared by the header and the
+// finished-screen text -- same two labels the Mac course's own
+// select.html uses.
+const CHAPTER_TITLES = {
+  chapter1: "קורס שח-מט למתחילים -- פרק 1",
+  chapter2: "קורס שח-מט למתחילים -- פרק 2",
+};
+const CHAPTER_FINISHED_MESSAGES = {
+  chapter1: "סיימתם את פרק 1 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.",
+  chapter2: "סיימתם את פרק 2 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.",
+};
 
 function fromBase64(value) {
   const binary = atob(value);
@@ -53,22 +70,62 @@ async function decryptBundle(password, bundle) {
   return JSON.parse(new TextDecoder().decode(plaintextBuf));
 }
 
-function showFinished() {
+function showFinished(chapter) {
   gate.hidden = true;
+  chapterPicker.hidden = true;
   lessonShell.hidden = true;
+  finishedMessage.textContent = CHAPTER_FINISHED_MESSAGES[chapter];
   finishedShell.hidden = false;
 }
 
-async function startLesson(curriculumData) {
-  runner.init(curriculumData);
+async function enterChapter(curriculumData, chapter) {
+  runner.init(curriculumData, chapter);
   if (runner.isFinished()) {
-    showFinished();
+    showFinished(chapter);
     return;
   }
   gate.hidden = true;
+  chapterPicker.hidden = true;
+  lessonHeaderTitle.textContent = CHAPTER_TITLES[chapter];
   lessonShell.hidden = false;
+  // A fresh import() per chapter switch would re-run curriculum.js's
+  // own top-level IIFE against stale module state from a previous
+  // chapter in the same tab -- reload instead, exactly like every
+  // in-lesson state change already does (advanceOrShowError, resets).
   await import("./curriculum.js");
 }
+
+// WP13: an ordinary, learner-facing chapter picker -- shown once the
+// content is decrypted, unless an in-progress Chapter 1 session
+// already exists in this tab (its own sessionStorage key), in which
+// case that session resumes directly, preserving "Chapter 1 remains
+// reachable via the existing public URL" for anyone already mid-lesson.
+let pendingCurriculumData = null;
+
+function showChapterPicker(curriculumData) {
+  pendingCurriculumData = curriculumData;
+  gate.hidden = true;
+  chapterPicker.hidden = false;
+}
+
+async function startLesson(curriculumData) {
+  if (runner.hasChapter1Progress()) {
+    await enterChapter(curriculumData, "chapter1");
+    return;
+  }
+  if (runner.hasChapter2Progress()) {
+    await enterChapter(curriculumData, "chapter2");
+    return;
+  }
+  showChapterPicker(curriculumData);
+}
+
+chapterPicker1Btn.addEventListener("click", function () {
+  enterChapter(pendingCurriculumData, "chapter1");
+});
+chapterPicker2Btn.addEventListener("click", function () {
+  enterChapter(pendingCurriculumData, "chapter2");
+});
 
 async function boot() {
   let cached = null;

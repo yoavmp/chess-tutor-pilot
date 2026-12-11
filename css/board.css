@@ -205,6 +205,41 @@
   opacity: 0.85;
 }
 
+/* WP13: the piece-control inspector's own marks -- a square the
+   selected/previewed piece controls (cue-control), the same but
+   occupied by a friendly piece it protects (cue-protected, a filled
+   variant so "protected" reads distinctly even though moving there is
+   illegal), and a static, non-interactive highlight with no click
+   semantics at all (cue-highlight, e.g. the four center squares). */
+.cue-control {
+  width: 60%;
+  height: 60%;
+  border-radius: 50%;
+  border: 3px solid var(--target);
+  box-sizing: border-box;
+  opacity: 0.85;
+}
+
+.cue-protected {
+  width: 60%;
+  height: 60%;
+  border-radius: 50%;
+  border: 3px solid var(--target);
+  background: var(--target);
+  opacity: 0.3;
+  box-sizing: border-box;
+}
+
+.cue-highlight {
+  inset: 3%;
+  width: auto;
+  height: auto;
+  border-radius: 3px;
+  background: var(--square-selected);
+  opacity: 0.55;
+  z-index: 0;
+}
+
 /* WP7 items 27/29: a static (never animated) directional arrow from
    an opponent reply's origin to its destination -- already respects
    prefers-reduced-motion by construction, since nothing here ever
@@ -519,7 +554,15 @@
    `.preview-page`/`.board-layout` layout entirely untouched; none of
    the rules below are specific enough to affect them. */
 
-.lesson-shell {
+/* WP13: a pre-existing latent gap, newly visible once the chapter
+   picker's own card sits on screen longer than the old instant
+   gate-to-lesson transition did -- [hidden] and .lesson-shell are
+   equal-specificity selectors; without :not([hidden]) here, this
+   rule's `display: flex` always wins over the UA stylesheet's
+   `[hidden] { display: none }` regardless of source order, exactly
+   the gotcha .modal-backdrop/.primary-button[hidden] already guard
+   against elsewhere in this file. */
+.lesson-shell:not([hidden]) {
   width: 100%;
   height: 100%;
   display: flex;
@@ -730,8 +773,9 @@
   direction: rtl; /* reassert Hebrew reading order inside the physically-right column */
   text-align: right;
   flex: 0 0 auto;
-  /* WP12 #6: see app/static/css/board.css's identical rule/comment. */
-  width: min(408px, 40%);
+  /* WP12 #6, WP13 shared layout polish: see
+     app/static/css/board.css's identical rule/comment. */
+  width: min(422px, 40%);
   min-width: 260px;
   height: 100%;
   overflow-y: auto;
@@ -784,6 +828,39 @@
 .sample-piece img {
   width: 48px;
   height: 48px;
+}
+
+/* WP13: a small, persistent legend above a piece_inspector card's
+   pager ("חץ -- מהלך לבדיקה · סימון משבצת -- הכלי שולט בה"). */
+.piece-inspector-legend {
+  font-size: 0.85em;
+  color: var(--muted-text, #5a5a5a);
+  margin: 0;
+}
+
+/* WP13: the branch-preview buttons ("בדקו את a3 / בדקו את c3"). */
+.piece-inspector-preview-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.piece-inspector-preview-row .is-explored {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+/* WP13: a single scored question's own prompt (single_choice) or a
+   guided_game turn's own instruction. */
+.lesson-prompt {
+  margin: 0;
+  font-weight: 600;
+}
+
+.lesson-options-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .bishop-speech {

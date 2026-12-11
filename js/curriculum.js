@@ -374,6 +374,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     } else if (page.kind === "material_table") {
       aidsPanelEls.body.appendChild(buildMaterialTable(page.materialTable));
       aidsPanelEls.body.appendChild(buildAidsBullets(page.bulletsHe));
+    } else if (page.kind === "bullets") {
+      // WP13: a boardless reference page ("עקרונות הפתיחה").
+      aidsPanelEls.body.appendChild(buildAidsBullets(page.bulletsHe));
     }
 
     const compulsory = aidsOnboarding === "prompted";
@@ -898,7 +901,38 @@ import { postLesson as localPostLesson } from "./local_api.js";
     root.appendChild(built.layout);
     built.refitBoard();
 
-    if (content.boardFen) {
+    const B = window.ChessTutorBoard;
+    // WP13: a worked-example replay (or a static highlight-only card)
+    // needs a different board per card index -- see
+    // app/static/js/curriculum.js's identical comment.
+    let introSquares = null;
+    function paintIntroBoard(idx) {
+      if (!introSquares) return;
+      const fen = (content.cardBoardFens && content.cardBoardFens[String(idx)]) || content.boardFen;
+      const lastMove = (content.cardLastMoves && content.cardLastMoves[String(idx)]) || content.lastMove;
+      Object.values(introSquares).forEach(function (btn) {
+        btn.querySelectorAll(".cue").forEach(function (c) {
+          c.remove();
+        });
+        btn.classList.remove("is-selected");
+      });
+      B.renderPieces(introSquares, B.parseFenBoard(fen));
+      if (lastMove) {
+        const fromBtn = B.squareButton(introSquares, lastMove.from);
+        const toBtn = B.squareButton(introSquares, lastMove.to);
+        if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
+        if (toBtn) B.addCue(toBtn, "cue-lastmove");
+      }
+      (content.highlightSquares || []).forEach(function (sq) {
+        const btn = B.squareButton(introSquares, sq);
+        if (btn) B.addCue(btn, "cue-highlight");
+      });
+    }
+
+    if (content.cardBoardFens || content.highlightSquares) {
+      introSquares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+      paintIntroBoard(0);
+    } else if (content.boardFen) {
       window.ChessTutorBoard.initChess(built.boardDiv, {
         initialFen: content.boardFen,
         sideEl: built.sideEl,
@@ -986,6 +1020,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       startAtLast: viewed,
       onCardChange: function (idx) {
         registerAidUnlock(step, idx);
+        paintIntroBoard(idx);
         if (content.samplePiece) {
           if (idx === content.samplePieceCardIndex) showSamplePiece();
           else clearSamplePiece();
@@ -1045,6 +1080,18 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(actions);
 
     if (hasFindSquare) {
+      function domSquares() {
+        const map = {};
+        built.boardDiv.querySelectorAll(".square[data-square]").forEach(function (btn) {
+          map[btn.dataset.square] = btn;
+        });
+        return map;
+      }
+      function showFoundRevealDiagonal(diagonal) {
+        if (diagonal) {
+          B.drawArrow(built.boardDiv, domSquares(), diagonal.from, diagonal.to);
+        }
+      }
       function submitFind(square) {
         if (!findUnlocked || alreadyFound || !square) return;
         postLesson("/session/" + num + "/lesson/find", { square: square }).then(function (result) {
@@ -1060,6 +1107,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
             const btn = built.boardDiv.querySelector('.square[data-square="' + square + '"]');
             if (btn) btn.classList.add("is-selected", "square-success-flash");
             if (content.foundSound) playSound(content.foundSound);
+            // WP13: the live response carries its own reveal data.
+            showFoundRevealDiagonal(result.json.found_reveal_diagonal);
           } else if (!result.json.correct) {
             playSound("corrective");
           }
@@ -1068,6 +1117,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (alreadyFound && content.findSquare) {
         const foundBtn = built.boardDiv.querySelector('.square[data-square="' + content.findSquare + '"]');
         if (foundBtn) foundBtn.classList.add("is-selected");
+        showFoundRevealDiagonal(content.foundRevealDiagonal);
       }
       built.boardDiv.addEventListener("click", function (event) {
         const btn = event.target.closest(".square");
@@ -1505,6 +1555,407 @@ import { postLesson as localPostLesson } from "./local_api.js";
     return renderPredict(root);
   }
 
+  // WP13: the knight/bishop "what does it control" explorer -- either
+  // a `required_squares` inspect card or a `preview_pairs` branch-
+  // preview card. See app/static/js/curriculum.js's identical
+  // renderer -- same shape, ported 1:1, only the sendEvent telemetry
+  // call (not present in this pilot) is dropped.
+  function renderPieceInspector(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    const B = window.ChessTutorBoard;
+    const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+    B.renderPieces(squares, B.parseFenBoard(content.boardFen));
+
+    if (content.legendHe) {
+      const legend = document.createElement("p");
+      legend.className = "piece-inspector-legend";
+      legend.innerHTML = window.ChessNotation.wrapLtrTokens(content.legendHe);
+      built.panel.appendChild(legend);
+    }
+
+    const requiredSquares = content.requiredSquares || [];
+    const previewPairs = content.previewPairs || {};
+    const inspected = {};
+    (content.inspected || []).forEach(function (sq) {
+      inspected[sq] = true;
+    });
+    const previewed = {};
+    (content.previewed || []).forEach(function (sq) {
+      previewed[sq] = true;
+    });
+    let allDone = requiredSquares.length ? !!content.allInspected : !!content.allPreviewed;
+
+    let viewed = !!content.viewed;
+    let viewedSent = viewed;
+
+    const controlNote = document.createElement("p");
+    controlNote.className = "lesson-task-feedback";
+    controlNote.setAttribute("role", "status");
+    controlNote.setAttribute("aria-live", "polite");
+
+    function clearControlMarks() {
+      Object.values(squares).forEach(function (btn) {
+        btn.querySelectorAll(".cue-control, .cue-protected").forEach(function (c) {
+          c.remove();
+        });
+      });
+    }
+
+    function paintControl(control, originSquare) {
+      clearControlMarks();
+      control.forEach(function (entry) {
+        const btn = B.squareButton(squares, entry.square);
+        if (!btn) return;
+        B.addCue(btn, entry.protected ? "cue-protected" : "cue-control");
+      });
+      if (originSquare) {
+        const originBtn = B.squareButton(squares, originSquare);
+        if (originBtn) originBtn.classList.add("is-selected");
+      }
+    }
+
+    const pager = buildPager(content.cardsHe, {
+      startAtLast: viewed,
+      onLastReached: function () {
+        viewed = true;
+        if (!viewedSent) {
+          viewedSent = true;
+          markViewed(step);
+        }
+      },
+    });
+    pager.setSpeak(function (text) {
+      built.bishop.say(text);
+    });
+    built.panel.insertBefore(pager, built.bishop);
+
+    if (content.hintHe) {
+      const hintBtn = document.createElement("button");
+      hintBtn.type = "button";
+      hintBtn.className = "secondary-button";
+      hintBtn.textContent = "רמז";
+      const hintText = document.createElement("p");
+      hintText.className = "lesson-hint-text";
+      hintText.hidden = true;
+      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      hintBtn.addEventListener("click", function () {
+        hintText.hidden = false;
+        hintBtn.disabled = true;
+      });
+      built.panel.appendChild(hintBtn);
+      built.panel.appendChild(hintText);
+    }
+
+    const actions = lessonActions();
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    function updateContinueVisibility() {
+      continueBtn.hidden = !viewed || !allDone;
+    }
+    updateContinueVisibility();
+    continueBtn.addEventListener("click", function () {
+      advanceOrShowError(built.panel, continueBtn);
+    });
+
+    if (requiredSquares.length) {
+      built.boardDiv.addEventListener("click", function (event) {
+        const btn = event.target.closest(".square");
+        if (!btn) return;
+        const square = btn.dataset.square;
+        postLesson("/session/" + num + "/lesson/inspect", { square: square }).then(function (result) {
+          if (handledStale(result)) return;
+          if (result.status !== 200) return;
+          paintControl(result.json.control, square);
+          inspected[square] = true;
+          if (requiredSquares.every(function (sq) {
+            return inspected[sq];
+          })) {
+            allDone = true;
+            updateContinueVisibility();
+          }
+        });
+      });
+    }
+
+    const previewTotal = Object.values(previewPairs).reduce(function (n, arr) {
+      return n + arr.length;
+    }, 0);
+    Object.keys(previewPairs).forEach(function (fromSq) {
+      const row = document.createElement("div");
+      row.className = "piece-inspector-preview-row";
+      previewPairs[fromSq].forEach(function (toSq) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "secondary-button";
+        btn.textContent = "בדקו את " + toSq;
+        if (previewed[toSq]) btn.classList.add("is-explored");
+        btn.addEventListener("click", function () {
+          postLesson("/session/" + num + "/lesson/preview", { from: fromSq, to: toSq }).then(function (result) {
+            if (handledStale(result)) return;
+            if (result.status !== 200) return;
+            B.drawArrow(built.boardDiv, squares, fromSq, toSq);
+            paintControl(result.json.control, toSq);
+            if (!previewed[toSq]) {
+              previewed[toSq] = true;
+              btn.classList.add("is-explored");
+            }
+            if (result.json.allPreviewed) {
+              allDone = true;
+              updateContinueVisibility();
+            }
+          });
+        });
+        row.appendChild(btn);
+      });
+      built.panel.appendChild(row);
+    });
+
+    built.panel.appendChild(controlNote);
+    actions.appendChild(continueBtn);
+    built.panel.appendChild(actions);
+  }
+
+  // WP13: a one-part scored multiple-choice question with no separate
+  // reason/explain phase.
+  function renderSingleChoice(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    if (content.boardFen) {
+      window.ChessTutorBoard.initChess(built.boardDiv, {
+        initialFen: content.boardFen,
+        sideEl: built.sideEl,
+        historyEl: built.historyEl,
+        messageEl: built.messageEl,
+        orientation: orientation,
+      }).lock();
+    }
+
+    const prompt = document.createElement("p");
+    prompt.className = "lesson-prompt";
+    prompt.innerHTML = window.ChessNotation.wrapLtrTokens(content.promptHe);
+    built.panel.insertBefore(prompt, built.bishop.nextSibling);
+
+    const feedback = document.createElement("p");
+    feedback.className = "lesson-task-feedback";
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("aria-live", "polite");
+
+    let answered = !!content.answered;
+    let chosenOptionId = content.chosenOptionId || null;
+    if (answered && content.feedbackHe) {
+      feedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.feedbackHe);
+    }
+
+    let viewedSent = !!content.viewed;
+    const optionsRow = document.createElement("div");
+    optionsRow.className = "lesson-options-row";
+    const buttons = {};
+    (content.options || []).forEach(function (opt) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-button";
+      btn.textContent = opt.label_he;
+      if (answered && opt.id === chosenOptionId) btn.classList.add("is-selected");
+      btn.addEventListener("click", function () {
+        if (answered && !content.allowSwitching) return;
+        postLesson("/session/" + num + "/lesson/single_choice/submit", { option_id: opt.id }).then(function (result) {
+          if (handledStale(result)) return;
+          if (result.status !== 200) return;
+          answered = true;
+          chosenOptionId = opt.id;
+          Object.values(buttons).forEach(function (b) {
+            b.classList.remove("is-selected");
+          });
+          btn.classList.add("is-selected");
+          feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.feedback_he || "");
+          playSound(result.json.cue || (result.json.correct ? "success_chime" : "corrective"));
+          updateContinueVisibility();
+        });
+      });
+      buttons[opt.id] = btn;
+      optionsRow.appendChild(btn);
+    });
+    built.panel.appendChild(optionsRow);
+    built.panel.appendChild(feedback);
+
+    const actions = lessonActions();
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    function updateContinueVisibility() {
+      continueBtn.hidden = !answered;
+    }
+    updateContinueVisibility();
+    continueBtn.addEventListener("click", function () {
+      if (!viewedSent) {
+        viewedSent = true;
+        markViewed(step);
+      }
+      advanceOrShowError(built.panel, continueBtn);
+    });
+    actions.appendChild(continueBtn);
+    built.panel.appendChild(actions);
+  }
+
+  // WP13: one continuous multi-turn board (the castling-prep mini
+  // sequence and the full four-move guided opening).
+  function renderGuidedGame(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    const B = window.ChessTutorBoard;
+    let fen = content.fen;
+    let lastMove = content.lastMove || null;
+    let completed = !!content.completed;
+    let viewed = !!content.viewed;
+    let viewedSent = viewed;
+
+    const instruction = document.createElement("p");
+    instruction.className = "lesson-prompt";
+    built.panel.insertBefore(instruction, built.bishop.nextSibling);
+    function setInstruction(text) {
+      instruction.innerHTML = window.ChessNotation.wrapLtrTokens(text || "");
+      built.bishop.say(text || "");
+    }
+    setInstruction("נסו בעצמכם. " + (content.instructionHe || ""));
+
+    const hintBtn = document.createElement("button");
+    hintBtn.type = "button";
+    hintBtn.className = "secondary-button";
+    hintBtn.textContent = "רמז";
+    hintBtn.hidden = !content.hintUnlocked;
+    const hintText = document.createElement("p");
+    hintText.className = "lesson-hint-text";
+    hintText.hidden = true;
+    hintBtn.addEventListener("click", function () {
+      hintText.hidden = false;
+      hintBtn.disabled = true;
+    });
+    function setHint(text) {
+      hintText.innerHTML = text ? window.ChessNotation.wrapLtrTokens(text) : "";
+      hintBtn.hidden = !text || !content.hintUnlocked;
+      hintText.hidden = true;
+      hintBtn.disabled = false;
+    }
+    setHint(content.hintHe);
+    built.panel.appendChild(hintBtn);
+    built.panel.appendChild(hintText);
+
+    const taskFeedback = document.createElement("p");
+    taskFeedback.className = "lesson-task-feedback";
+    taskFeedback.setAttribute("role", "status");
+    taskFeedback.setAttribute("aria-live", "polite");
+    built.panel.appendChild(taskFeedback);
+
+    const actions = lessonActions();
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "secondary-button";
+    resetBtn.textContent = "התחילו מחדש";
+    let currentRun = typeof content.run === "number" ? content.run : 1;
+    resetBtn.addEventListener("click", async function () {
+      resetBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/guided/reset", { from_run: currentRun });
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "האיפוס נכשל. נסו שוב.");
+        resetBtn.disabled = false;
+        return;
+      }
+      location.reload();
+    });
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    continueBtn.hidden = !completed;
+    continueBtn.addEventListener("click", function () {
+      advanceOrShowError(built.panel, continueBtn);
+    });
+    actions.appendChild(resetBtn);
+    actions.appendChild(continueBtn);
+    built.panel.appendChild(actions);
+
+    const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+    let selected = null;
+
+    function paintLastMove() {
+      if (!lastMove) return;
+      const fromBtn = B.squareButton(squares, lastMove.from);
+      const toBtn = B.squareButton(squares, lastMove.to);
+      if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
+      if (toBtn) B.addCue(toBtn, "cue-lastmove");
+    }
+
+    function render() {
+      const boardMap = B.parseFenBoard(fen);
+      B.renderPieces(squares, boardMap);
+      Object.values(squares).forEach(function (btn) {
+        btn.querySelectorAll(".cue").forEach(function (c) {
+          c.remove();
+        });
+        btn.classList.remove("is-selected");
+      });
+      paintLastMove();
+    }
+    render();
+
+    function deselect() {
+      selected = null;
+      B.clearArrow(built.boardDiv);
+    }
+
+    async function submitMove(fromSq, toSq) {
+      const result = await postLesson("/session/" + num + "/lesson/guided/move", { from: fromSq, to: toSq });
+      deselect();
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "שמירת המהלך נכשלה. נסו שוב.");
+        return;
+      }
+      const body = result.json;
+      if (body.wrongTask) {
+        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        playSound("corrective");
+        fen = body.fen;
+        render();
+        return;
+      }
+      fen = body.fen;
+      lastMove = body.opponentMove ? { from: body.opponentMove.from, to: body.opponentMove.to } : { from: fromSq, to: toSq };
+      render();
+      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.messageHe || "");
+      completed = !!body.completed;
+      if (completed) {
+        continueBtn.hidden = false;
+        playSound("success_chime");
+      } else {
+        setInstruction("נסו בעצמכם. " + (body.nextInstructionHe || ""));
+        setHint(body.nextHintHe);
+        playSound("move");
+      }
+    }
+
+    built.boardDiv.addEventListener("click", function (event) {
+      const btn = event.target.closest(".square");
+      if (!btn || completed) return;
+      const square = btn.dataset.square;
+      if (selected) {
+        const from = selected;
+        deselect();
+        if (from !== square) submitMove(from, square);
+      } else if (B.parseFenBoard(fen)[square]) {
+        selected = square;
+        btn.classList.add("is-selected");
+      }
+    });
+
+    if (!viewedSent) {
+      viewedSent = true;
+      markViewed(step);
+    }
+  }
+
   function renderDone(root) {
     const wrap = document.createElement("div");
     wrap.className = "lesson-done";
@@ -1881,6 +2332,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     choice_reflection: renderChoiceReflection,
     done: renderDone,
     play_task: renderPlayTask,
+    piece_inspector: renderPieceInspector,
+    single_choice: renderSingleChoice,
+    guided_game: renderGuidedGame,
   };
 
   const renderer = RENDERERS[kind];

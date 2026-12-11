@@ -125,6 +125,69 @@ export function chooseLocalReply(fen) {
   return [chosen.from, chosen.to, promotion];
 }
 
+const ALL_SQUARES_LIST = ALL_SQUARES;
+
+// WP13: every square the piece on `fromSquare` controls, matching
+// app/chess_engine.py's `control_set` exactly -- verified against the
+// same acceptance-key sets (see docs/work-packages/WP13-report.md).
+// chess.js's public `attackers(square, color)` already computes raw
+// attack patterns (sliding pieces stop at the first blocker, friendly
+// or enemy; ignores whose actual turn it is) rather than legal moves,
+// so scanning all 64 squares for "does fromSquare attack this one" is
+// exactly python-chess's `board.attacks(square)`.
+export function controlSet(fen, fromSquare, hypotheticalTo = null) {
+  let chess;
+  try {
+    chess = board(fen);
+  } catch {
+    return [];
+  }
+  let piece = chess.get(fromSquare);
+  if (!piece) return [];
+
+  let origin = fromSquare;
+  if (hypotheticalTo !== null) {
+    let legalMoves;
+    try {
+      legalMoves = chess.moves({ square: fromSquare, verbose: true });
+    } catch {
+      legalMoves = [];
+    }
+    if (!legalMoves.some((m) => m.to === hypotheticalTo)) {
+      throw new IllegalMoveError(`${fromSquare}-${hypotheticalTo} is not legal`);
+    }
+    // A fresh scratch board -- never the caller's own `chess` instance
+    // -- relocated to the hypothetical destination only, never pushed
+    // anywhere the real game state could pick it up.
+    chess = new Chess(fen);
+    chess.remove(fromSquare);
+    chess.put({ type: piece.type, color: piece.color }, hypotheticalTo);
+    origin = hypotheticalTo;
+  }
+
+  const out = [];
+  for (const sq of ALL_SQUARES_LIST) {
+    if (!chess.attackers(sq, piece.color).includes(origin)) continue;
+    const occupant = chess.get(sq);
+    out.push({
+      square: sq,
+      occupant: occupant ? { type: occupant.type.toUpperCase(), color: occupant.color === "w" ? "white" : "black" } : null,
+      protected: Boolean(occupant) && occupant.color === piece.color,
+    });
+  }
+  return out;
+}
+
+export function controlsSquare(fen, fromSquare, targetSquare, hypotheticalTo = null) {
+  return controlSet(fen, fromSquare, hypotheticalTo).some((c) => c.square === targetSquare);
+}
+
+export function anyEnemyControls(fen, color, targetSquare) {
+  const chess = board(fen);
+  const enemy = color === "white" ? "b" : "w";
+  return chess.attackers(targetSquare, enemy).length > 0;
+}
+
 export function applyMove(fen, fromSquare, toSquare, promotion = null) {
   const chess = board(fen);
 

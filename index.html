@@ -25,10 +25,18 @@
       </p>
     </section>
 
+    <section id="chapter-picker" class="card identify" hidden>
+      <h1>איזה פרק תרצו לפתוח?</h1>
+      <div class="chapter-picker-options">
+        <button type="button" id="chapter-picker-1" class="primary-button">פרק 1</button>
+        <button type="button" id="chapter-picker-2" class="primary-button">פרק 2</button>
+      </div>
+    </section>
+
     <div id="lesson-shell" class="lesson-shell" hidden>
       <header class="lesson-header">
         <div class="lesson-header-text">
-          <h1>קורס שח-מט למתחילים -- פרק 1</h1>
+          <h1 id="lesson-header-title">קורס שח-מט למתחילים -- פרק 1</h1>
         </div>
         <button type="button" id="lesson-aids-toggle" class="secondary-button aids-toggle" hidden>עזרים</button>
         <button type="button" id="lesson-mute-toggle" class="mute-toggle" aria-pressed="false">השתיקו צלילים</button>
@@ -46,7 +54,7 @@
 
     <section id="finished-shell" class="card identify" hidden>
       <h1>כל הכבוד!</h1>
-      <p>סיימתם את פרק 1 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.</p>
+      <p id="finished-message">סיימתם את פרק 1 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.</p>
     </section>
   </main>
   <script src="js/notation.js"></script>
