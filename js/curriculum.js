@@ -698,17 +698,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
   // --- Shared scaffolding ----------------------------------------------
 
-  function fitBoardSquare(colEl, wrapEl, layoutEl) {
+  function fitBoardSquare(colEl, wrapEl) {
     function update() {
       const w = colEl.clientWidth;
       const h = colEl.clientHeight;
       const size = Math.max(180, Math.floor(Math.min(w, h)) - 2);
       wrapEl.style.width = size + "px";
       wrapEl.style.height = size + "px";
-      // WP15 item 2: the מקרא's own samples need to track the real
-      // board's own square size exactly -- mirrors the lab's identical
-      // fix (app/static/js/curriculum.js's fitBoardSquare).
-      if (layoutEl) layoutEl.style.setProperty("--board-square-size", size / 8 + "px");
     }
     update();
     window.addEventListener("resize", update);
@@ -861,7 +857,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     layoutEl.appendChild(boardCol);
     layoutEl.appendChild(panelEl);
 
-    const refitBoard = fitBoardSquare(boardCol, boardWrap, layoutEl);
+    const refitBoard = fitBoardSquare(boardCol, boardWrap);
 
     const sideEl = document.createElement("p");
     const historyEl = document.createElement("ol");
@@ -1654,72 +1650,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
   // preview card. See app/static/js/curriculum.js's identical
   // renderer -- same shape, ported 1:1, only the sendEvent telemetry
   // call (not present in this pilot) is dropped.
-  // WP14 item 11: a compact מקרא under the bubble, built from real
-  // miniature samples of the actual on-board cues -- see
-  // app/static/js/curriculum.js's identical renderer.
-  function miniArrowSample() {
-    const svgNS = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(svgNS, "svg");
-    svg.setAttribute("class", "mini-legend-arrow");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("viewBox", "0 0 22 22");
-    const markerId = "mini-legend-arrow-head-" + Math.random().toString(36).slice(2);
-    svg.innerHTML =
-      '<defs><marker id="' + markerId + '" markerWidth="8" markerHeight="8" refX="4" refY="4" ' +
-      'orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 Z" class="board-arrow-point"/></marker></defs>' +
-      '<line x1="4" y1="18" x2="18" y2="4" class="board-arrow-line" marker-end="url(#' + markerId + ')"/>';
-    return svg;
-  }
-
-  function miniCueSwatch(cueClass, withPieceSample) {
-    const wrap = document.createElement("div");
-    wrap.className = "mini-legend-swatch";
-    // WP15 item 2: "protected" only actually reads as a defended
-    // square once there's a friendly piece under the fill -- mirrors
-    // app/static/js/curriculum.js's identical fix.
-    if (withPieceSample) {
-      const glyph = document.createElement("div");
-      glyph.className = "piece-glyph";
-      const img = document.createElement("img");
-      img.src = window.ChessTutorBoard.pieceImageUrl("white", "P");
-      img.alt = "";
-      img.setAttribute("aria-hidden", "true");
-      glyph.appendChild(img);
-      wrap.appendChild(glyph);
-    }
-    const cue = document.createElement("span");
-    cue.className = "cue " + cueClass;
-    wrap.appendChild(cue);
-    return wrap;
-  }
-
-  function buildMiniLegend(entries) {
-    const wrap = document.createElement("div");
-    wrap.className = "mini-legend";
-    const title = document.createElement("p");
-    title.className = "mini-legend-title";
-    title.textContent = "מקרא";
-    wrap.appendChild(title);
-    const rows = {};
-    entries.forEach(function (entry) {
-      const row = document.createElement("div");
-      row.className = "mini-legend-row";
-      row.appendChild(
-        entry.cue === "arrow" ? miniArrowSample() : miniCueSwatch("cue-" + entry.cue, entry.cue === "protected")
-      );
-      const label = document.createElement("span");
-      label.innerHTML = window.ChessNotation.wrapLtrTokens(entry.label_he);
-      row.appendChild(label);
-      if (entry.cue === "protected") row.hidden = true;
-      wrap.appendChild(row);
-      rows[entry.cue] = row;
-    });
-    wrap.setProtectedVisible = function (visible) {
-      if (rows.protected) rows.protected.hidden = !visible;
-    };
-    return wrap;
-  }
-
+  // WP16 item 1: the מקרא (miniArrowSample/miniCueSwatch/buildMiniLegend
+  // and their call site below) is removed outright -- mirrors
+  // app/static/js/curriculum.js's identical removal.
   function renderPieceInspector(root) {
     const built = buildLessonLayout("chess-board");
     root.appendChild(built.layout);
@@ -1728,12 +1661,6 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const B = window.ChessTutorBoard;
     const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
     B.renderPieces(squares, B.parseFenBoard(content.boardFen));
-
-    let miniLegend = null;
-    if (content.legendEntries && content.legendEntries.length) {
-      miniLegend = buildMiniLegend(content.legendEntries);
-      built.panel.insertBefore(miniLegend, built.bishop.nextSibling);
-    }
 
     const requiredSquares = content.requiredSquares || [];
     const previewPairs = content.previewPairs || {};
@@ -1773,11 +1700,6 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (originSquare) {
         const originBtn = B.squareButton(squares, originSquare);
         if (originBtn) originBtn.classList.add("is-selected");
-      }
-      if (miniLegend) {
-        miniLegend.setProtectedVisible(control.some(function (entry) {
-          return entry.protected;
-        }));
       }
     }
 

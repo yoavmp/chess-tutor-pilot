@@ -830,54 +830,6 @@
   height: 48px;
 }
 
-/* WP14 item 11: a compact מקרא under the bubble, only on cards that
-   use the cues -- see app/static/css/board.css's identical rules. */
-.mini-legend {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0 0 8px;
-  font-size: 0.85em;
-  color: var(--muted-text, #5a5a5a);
-}
-
-.mini-legend-title {
-  font-weight: 600;
-  margin: 0;
-}
-
-.mini-legend-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.mini-legend-row span {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-/* WP15 item 2: matches the real board's own rendered square size
-   (curriculum.js's fitBoardSquare sets --board-square-size on the
-   shared layout ancestor) -- see app/static/css/board.css's identical
-   rules. */
-.mini-legend-swatch {
-  position: relative;
-  flex: none;
-  width: var(--board-square-size, 60px);
-  height: var(--board-square-size, 60px);
-  border-radius: 3px;
-  background: var(--square-light, #eee);
-  overflow: hidden;
-}
-
-.mini-legend-arrow {
-  width: var(--board-square-size, 60px);
-  height: var(--board-square-size, 60px);
-  flex: none;
-  display: block;
-}
-
 /* WP13: the branch-preview buttons ("בדקו את a3 / בדקו את c3"). */
 .piece-inspector-preview-row {
   display: flex;

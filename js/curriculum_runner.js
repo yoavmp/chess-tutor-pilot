@@ -694,9 +694,6 @@ export function buildBootstrap() {
     payload.content = {
       cardsHe: config.cards_he,
       boardFen: config.board_fen,
-      // WP14 item 11: a compact מקרא, real cue samples beside each
-      // entry -- rendered client-side from the actual cue classes.
-      legendEntries: config.legend_entries || null,
       hintHe: config.hint_he || null,
       viewed: Boolean(phase.viewed),
       requiredSquares: required,
@@ -1059,6 +1056,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   let terminalReason = null;
   let terminalAttacker = null; // WP14 item 2: see the "safe_square" branch below.
   let learnerAttackArrow = null; // WP14 items 17-19: see the "develop_and_attack" branch below.
+  let developAttackTarget = null; // WP16 item 4.3: see the "develop_and_attack" branch below.
 
   if (accept.type === "checkmate") {
     if (result.checkmate) {
@@ -1097,15 +1095,21 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     // branch exactly -- see chess_engine.js's controlsSquare.
     const homeSquares = new Set(accept.home_squares || []);
     const developed = homeSquares.has(fromSq);
-    const threatens = ce.controlsSquare(newFen, toSq, accept.target_square);
+    // WP16 item 4.3: a move can threaten any one of several named
+    // squares, not just one fixed target -- mirrors
+    // app/curriculum_runner.py's identical generalization exactly.
+    const targetSquares = accept.target_squares || (accept.target_square ? [accept.target_square] : []);
+    const matchedTarget = targetSquares.find((t) => ce.controlsSquare(newFen, toSq, t)) || null;
+    const threatens = Boolean(matchedTarget);
     // WP15 item 4: mirrors app/curriculum_runner.py's identical
     // move-specific-feedback check exactly -- checked first.
     const moveSpecificHe = (config.move_specific_feedback_he || {})[fromSq + toSq];
     if (developed && threatens) {
       completed = true;
+      developAttackTarget = matchedTarget;
       // WP14 items 17-19: "make the attack visible during the pause
       // before the queen retreats."
-      learnerAttackArrow = { from: toSq, to: accept.target_square };
+      learnerAttackArrow = { from: toSq, to: matchedTarget };
       if (config.opponent_reply) {
         const reply = config.opponent_reply;
         const oppResult = ce.applyMove(newFen, reply.from, reply.to, reply.promotion || null);
@@ -1211,7 +1215,11 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   // one -- persisted so a refresh/resume after completion still shows
   // the branch-specific text.
   const successMessageHe = completed
-    ? (matchedMove && matchedMove.success_message_he) || config.success_message_he
+    ? (matchedMove && matchedMove.success_message_he) ||
+      // WP16 item 4.3: a "develop_and_attack" move that matched one of
+      // several target squares can name the actual piece it attacked.
+      (config.target_success_message_he || {})[developAttackTarget] ||
+      config.success_message_he
     : null;
   state.phase = {
     ...state.phase,
