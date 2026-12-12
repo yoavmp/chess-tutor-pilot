@@ -163,7 +163,7 @@ function nearMissMessageHe(fen, config) {
 
 const ATTACKER_PIECE_HE = { K: "המלך", Q: "המלכה", R: "הצריח", B: "הרץ", N: "הפרש", P: "הרגלי" };
 
-function terminalMessageHe(config, terminal, fen, piece, square, attacker = null) {
+function terminalMessageHe(config, terminal, fen, piece, square, attacker = null, fromSquare = null) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
   if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
@@ -171,6 +171,13 @@ function terminalMessageHe(config, terminal, fen, piece, square, attacker = null
   // app/curriculum_runner.py's identically-named branches exactly.
   if (terminal === "not_developed") return config.not_developed_message_he;
   if (terminal === "no_new_threat") return config.no_new_threat_message_he;
+  // WP15 item 4: mirrors _terminal_message_he's identical branch --
+  // the submitted move's own exact from+to, looked up in the step's
+  // own small table of position-specific wrong-move explanations.
+  if (terminal === "move_specific") {
+    const moveKey = fromSquare && square ? fromSquare + square : null;
+    return (config.move_specific_feedback_he || {})[moveKey];
+  }
   if (terminal === "unsafe_square") {
     // WP14 item 2: names the real attacker (type + origin) via
     // ce.legalCapturers -- mirrors _terminal_message_he's identical
@@ -522,6 +529,12 @@ export function buildBootstrap() {
       // drill/play_task's hint already is.
       hintHe: config.hint_he || null,
     };
+    // WP15 item 1: some intro steps' hint is only meaningful once a
+    // particular card's own click-task is active -- absent (null) for
+    // every other intro step, which keeps showing its hint for the
+    // whole step exactly as before. Mirrors app/curriculum_runner.py's
+    // identical field exactly.
+    if ("hint_active_card_index" in config) content.hintActiveCardIndex = config.hint_active_card_index;
     // WP13: a worked-example replay (or a static highlight-only card)
     // shows a different board per card index.
     if ("card_board_fens" in config) content.cardBoardFens = config.card_board_fens;
@@ -655,7 +668,7 @@ export function buildBootstrap() {
       terminalMessageHe: terminal
         ? terminalMessageHe(
             config, terminal, playState.fen, playState.terminal_piece, playState.terminal_square,
-            playState.terminal_attacker || null
+            playState.terminal_attacker || null, playState.terminal_from_square || null
           )
         : null,
       // WP14 item 2: resuming a frozen "safe_square" miss must show the
@@ -1085,6 +1098,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     const homeSquares = new Set(accept.home_squares || []);
     const developed = homeSquares.has(fromSq);
     const threatens = ce.controlsSquare(newFen, toSq, accept.target_square);
+    // WP15 item 4: mirrors app/curriculum_runner.py's identical
+    // move-specific-feedback check exactly -- checked first.
+    const moveSpecificHe = (config.move_specific_feedback_he || {})[fromSq + toSq];
     if (developed && threatens) {
       completed = true;
       // WP14 items 17-19: "make the attack visible during the pause
@@ -1099,6 +1115,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
           capture: oppResult.capture, check: oppResult.check, checkmate: oppResult.checkmate,
         };
       }
+    } else if (moveSpecificHe) {
+      terminalReason = "move_specific";
     } else if (!developed) {
       terminalReason = "not_developed";
     } else {
@@ -1160,6 +1178,10 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         // WP14 item 2: the real attacker (type + origin) -- carried
         // forward so a refresh/resume shows the identical message/arrow.
         terminal_attacker: terminalAttacker,
+        // WP15 item 4: the submitted move's own origin -- carried
+        // forward so a resumed/refreshed "move_specific" message
+        // (keyed by the exact from+to pair) matches the live one.
+        terminal_from_square: fromSq,
       },
       run,
     };
@@ -1167,7 +1189,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     return ok({
       applied: true,
       terminal: terminalReason,
-      message_he: terminalMessageHe(config, terminalReason, newFen, result.piece, toSq, terminalAttacker) || "",
+      message_he:
+        terminalMessageHe(config, terminalReason, newFen, result.piece, toSq, terminalAttacker, fromSq) || "",
       fen: newFen,
       learnerFen,
       run,

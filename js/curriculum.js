@@ -698,13 +698,17 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
   // --- Shared scaffolding ----------------------------------------------
 
-  function fitBoardSquare(colEl, wrapEl) {
+  function fitBoardSquare(colEl, wrapEl, layoutEl) {
     function update() {
       const w = colEl.clientWidth;
       const h = colEl.clientHeight;
       const size = Math.max(180, Math.floor(Math.min(w, h)) - 2);
       wrapEl.style.width = size + "px";
       wrapEl.style.height = size + "px";
+      // WP15 item 2: the מקרא's own samples need to track the real
+      // board's own square size exactly -- mirrors the lab's identical
+      // fix (app/static/js/curriculum.js's fitBoardSquare).
+      if (layoutEl) layoutEl.style.setProperty("--board-square-size", size / 8 + "px");
     }
     update();
     window.addEventListener("resize", update);
@@ -857,7 +861,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     layoutEl.appendChild(boardCol);
     layoutEl.appendChild(panelEl);
 
-    const refitBoard = fitBoardSquare(boardCol, boardWrap);
+    const refitBoard = fitBoardSquare(boardCol, boardWrap, layoutEl);
 
     const sideEl = document.createElement("p");
     const historyEl = document.createElement("ol");
@@ -1082,11 +1086,44 @@ import { postLesson as localPostLesson } from "./local_api.js";
       samplePieceEl = wrap;
     }
 
+    // WP9A item 9: an intro step can promise a hint with no board task
+    // of its own -- shown the same way a drill/play_task's hint
+    // already is, present for the whole step by default.
+    // WP15 item 1: built *before* the pager below so its own
+    // onCardChange can gate visibility by card index -- mirrors
+    // app/static/js/curriculum.js's identical restructuring.
+    let hintBtn = null;
+    let hintText = null;
+    let hintRevealed = false;
+    function updateHintVisibility(idx) {
+      if (!hintBtn) return;
+      const gated = content.hintActiveCardIndex !== undefined && content.hintActiveCardIndex !== null;
+      const active = !gated || idx === content.hintActiveCardIndex;
+      hintBtn.hidden = !active;
+      hintText.hidden = !active || !hintRevealed;
+    }
+    if (content.hintHe) {
+      hintBtn = document.createElement("button");
+      hintBtn.type = "button";
+      hintBtn.className = "secondary-button";
+      hintBtn.textContent = "רמז";
+      hintText = document.createElement("p");
+      hintText.className = "lesson-hint-text";
+      hintText.hidden = true;
+      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      hintBtn.addEventListener("click", function () {
+        hintRevealed = true;
+        hintText.hidden = false;
+        hintBtn.disabled = true;
+      });
+    }
+
     const pager = buildPager(content.cardsHe, {
       startAtLast: viewed,
       onCardChange: function (idx) {
         registerAidUnlock(step, idx);
         paintIntroBoard(idx);
+        updateHintVisibility(idx);
         if (content.samplePiece) {
           if (idx === content.samplePieceCardIndex) showSamplePiece();
           else clearSamplePiece();
@@ -1121,23 +1158,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // action).
     built.panel.insertBefore(pager, built.bishop);
 
-    // WP9A item 9: an intro step can promise a hint with no board task
-    // of its own (e.g. the playable finish's "if you get stuck, a hint
-    // is available") -- shown the same way a drill/play_task's hint
-    // already is: present for the whole step, not toggled per-card.
-    if (content.hintHe) {
-      const hintBtn = document.createElement("button");
-      hintBtn.type = "button";
-      hintBtn.className = "secondary-button";
-      hintBtn.textContent = "רמז";
-      const hintText = document.createElement("p");
-      hintText.className = "lesson-hint-text";
-      hintText.hidden = true;
-      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
-      hintBtn.addEventListener("click", function () {
-        hintText.hidden = false;
-        hintBtn.disabled = true;
-      });
+    if (hintBtn) {
       built.panel.appendChild(hintBtn);
       built.panel.appendChild(hintText);
     }
@@ -1650,9 +1671,22 @@ import { postLesson as localPostLesson } from "./local_api.js";
     return svg;
   }
 
-  function miniCueSwatch(cueClass) {
+  function miniCueSwatch(cueClass, withPieceSample) {
     const wrap = document.createElement("div");
     wrap.className = "mini-legend-swatch";
+    // WP15 item 2: "protected" only actually reads as a defended
+    // square once there's a friendly piece under the fill -- mirrors
+    // app/static/js/curriculum.js's identical fix.
+    if (withPieceSample) {
+      const glyph = document.createElement("div");
+      glyph.className = "piece-glyph";
+      const img = document.createElement("img");
+      img.src = window.ChessTutorBoard.pieceImageUrl("white", "P");
+      img.alt = "";
+      img.setAttribute("aria-hidden", "true");
+      glyph.appendChild(img);
+      wrap.appendChild(glyph);
+    }
     const cue = document.createElement("span");
     cue.className = "cue " + cueClass;
     wrap.appendChild(cue);
@@ -1670,7 +1704,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     entries.forEach(function (entry) {
       const row = document.createElement("div");
       row.className = "mini-legend-row";
-      row.appendChild(entry.cue === "arrow" ? miniArrowSample() : miniCueSwatch("cue-" + entry.cue));
+      row.appendChild(
+        entry.cue === "arrow" ? miniArrowSample() : miniCueSwatch("cue-" + entry.cue, entry.cue === "protected")
+      );
       const label = document.createElement("span");
       label.innerHTML = window.ChessNotation.wrapLtrTokens(entry.label_he);
       row.appendChild(label);
