@@ -830,12 +830,42 @@
   height: 48px;
 }
 
-/* WP13: a small, persistent legend above a piece_inspector card's
-   pager ("חץ -- מהלך לבדיקה · סימון משבצת -- הכלי שולט בה"). */
-.piece-inspector-legend {
+/* WP14 item 11: a compact מקרא under the bubble, only on cards that
+   use the cues -- see app/static/css/board.css's identical rules. */
+.mini-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 8px;
   font-size: 0.85em;
   color: var(--muted-text, #5a5a5a);
+}
+
+.mini-legend-title {
+  font-weight: 600;
   margin: 0;
+}
+
+.mini-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mini-legend-swatch {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 3px;
+  background: var(--square-light, #eee);
+}
+
+.mini-legend-arrow {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: block;
 }
 
 /* WP13: the branch-preview buttons ("בדקו את a3 / בדקו את c3"). */
@@ -861,6 +891,27 @@
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* WP14 items 12-13: see app/static/css/board.css's identical rules. */
+.lesson-options-row .is-correct-choice {
+  background: #eaf5ec;
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.lesson-options-row .is-incorrect-choice {
+  background: #fbeaea;
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.single-choice-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-start: 6px;
+  vertical-align: -0.15em;
 }
 
 .bishop-speech {

@@ -109,6 +109,20 @@ function showChapterPicker(curriculumData) {
 }
 
 async function startLesson(curriculumData) {
+  // WP14 item 10: a tester-menu jump into the *other* chapter must
+  // survive a refresh -- this marker (set on every init()) says which
+  // chapter was active most recently, so it's consulted before the
+  // original chapter1-then-chapter2-progress heuristic below, which
+  // would otherwise always prefer chapter 1 once both have progress.
+  const last = runner.lastActiveChapter();
+  if (last === "chapter1" && runner.hasChapter1Progress()) {
+    await enterChapter(curriculumData, "chapter1");
+    return;
+  }
+  if (last === "chapter2" && runner.hasChapter2Progress()) {
+    await enterChapter(curriculumData, "chapter2");
+    return;
+  }
   if (runner.hasChapter1Progress()) {
     await enterChapter(curriculumData, "chapter1");
     return;

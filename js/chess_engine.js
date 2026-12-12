@@ -188,6 +188,24 @@ export function anyEnemyControls(fen, color, targetSquare) {
   return chess.attackers(targetSquare, enemy).length > 0;
 }
 
+// WP14 item 2: every piece of the side to move in `fen` that has an
+// actual *legal* move capturing on `targetSquare` -- matches
+// app/chess_engine.py's `legal_capturers` exactly. chess.js's own
+// `moves({verbose:true})` (like python-chess's `legal_moves`) already
+// accounts for pins/checks, unlike anyEnemyControls's pure attack-
+// pattern check above, so this names a real attacker.
+export function legalCapturers(fen, targetSquare) {
+  const chess = board(fen);
+  const moves = chess.moves({ verbose: true });
+  const out = [];
+  for (const move of moves) {
+    if (move.to !== targetSquare) continue;
+    const piece = chess.get(move.from);
+    out.push({ square: move.from, piece: piece.type.toUpperCase() });
+  }
+  return out;
+}
+
 export function applyMove(fen, fromSquare, toSquare, promotion = null) {
   const chess = board(fen);
 

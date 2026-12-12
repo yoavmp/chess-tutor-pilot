@@ -302,6 +302,12 @@ window.ChessTutorBoard = (function () {
     let fen = opts.initialFen;
     let selected = null;
     let destinations = {}; // square -> {capture, promotion}
+    // WP14 item 32: bumped by every select()/deselect() so a slow
+    // legal-moves response from a superseded selection (e.g. the
+    // learner clicked a second friendly piece before the first
+    // square's fetch returned) is discarded instead of clobbering the
+    // destinations of whichever piece is actually selected now.
+    let selectionToken = 0;
     let gameOver = false;
     let focusSquare = "e1";
     let moveHistory = []; // [{san, explanation}], mirrors the history list in the DOM
@@ -354,9 +360,17 @@ window.ChessTutorBoard = (function () {
     }
 
     async function select(square) {
+      const token = ++selectionToken;
+      // Selection (and the highlight that shows it) transfers the
+      // instant the click is handled -- never waits on the network --
+      // so a friendly-piece switch removes the old highlight
+      // immediately, before the new square's legal moves are even
+      // requested.
       selected = square;
-      const data = await postJson("/preview/api/chess/legal-moves", { fen: fen, square: square });
       destinations = {};
+      redrawCues();
+      const data = await postJson("/preview/api/chess/legal-moves", { fen: fen, square: square });
+      if (token !== selectionToken) return; // superseded by a later select()/deselect()
       data.destinations.forEach(function (d) {
         destinations[d.square] = { capture: d.capture, promotion: d.promotion };
       });
@@ -365,6 +379,7 @@ window.ChessTutorBoard = (function () {
     }
 
     function deselect() {
+      selectionToken++;
       selected = null;
       destinations = {};
       redrawCues();

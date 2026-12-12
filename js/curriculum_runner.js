@@ -16,10 +16,22 @@ import * as ne from "./notation_explain.js";
 // other chapter's saved step/phase shape.
 const STORAGE_KEY_CHAPTER1 = "chessTutorPilotState";
 const STORAGE_KEY_CHAPTER2 = "chessTutorPilotState_chapter2";
+// WP14 item 10: which chapter was active most recently -- app.js's own
+// startLesson() consults this first (falling back to its original
+// chapter1-then-chapter2-progress heuristic when absent), so that a
+// tester-menu jump into the *other* chapter survives a refresh instead
+// of always snapping back to chapter 1 just because it happens to have
+// progress too.
+const STORAGE_KEY_ACTIVE_CHAPTER = "chessTutorPilotActiveChapter";
 const EXPLAIN_SUFFIX = "_explain";
 const FEEDBACK_SUFFIX = "_feedback";
 
 let cur = null;
+// WP14 items 7-8: the full two-chapter bundle and which chapter is
+// active -- `cur` alone (just the active chapter's own slice) can't
+// answer "what did chapter 1 teach," which aid inheritance needs.
+let allCurriculumData = null;
+let activeChapter = "chapter1";
 let state = null;
 let storageKey = STORAGE_KEY_CHAPTER1;
 
@@ -149,7 +161,9 @@ function nearMissMessageHe(fen, config) {
   return config.no_check_message_he || "זה מהלך חוקי, אבל הוא אינו נותן שח ומט. עיינו בלוח ונסו שוב.";
 }
 
-function terminalMessageHe(config, terminal, fen, piece, square) {
+const ATTACKER_PIECE_HE = { K: "המלך", Q: "המלכה", R: "הצריח", B: "הרץ", N: "הפרש", P: "הרגלי" };
+
+function terminalMessageHe(config, terminal, fen, piece, square, attacker = null) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
   if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
@@ -158,7 +172,16 @@ function terminalMessageHe(config, terminal, fen, piece, square) {
   if (terminal === "not_developed") return config.not_developed_message_he;
   if (terminal === "no_new_threat") return config.no_new_threat_message_he;
   if (terminal === "unsafe_square") {
+    // WP14 item 2: names the real attacker (type + origin) via
+    // ce.legalCapturers -- mirrors _terminal_message_he's identical
+    // branch exactly.
     const template = config.unsafe_message_he_template;
+    if (template && square && attacker) {
+      return template
+        .replace("{square}", square)
+        .replace("{attacker_he}", ATTACKER_PIECE_HE[attacker.piece] || attacker.piece)
+        .replace("{attacker_square}", attacker.square);
+    }
     return template && square ? template.replace("{square}", square) : config.unsafe_message_he;
   }
   // WP12 #2 ("give check in one move"): mirrors
@@ -263,17 +286,47 @@ function aidContent(aidId) {
   throw new Error(`unknown aid id ${aidId}`);
 }
 
+// WP14 items 7-8: chapter 2 inherits chapter 1's own aids
+// unconditionally (even for a fresh tester entering chapter 2 directly)
+// -- mirrors app/curriculum_runner.py's _earlier_content_modules. This
+// bundle only ever holds two chapters (chapter 1 at curriculumData's
+// own top level, chapter 2 nested under .chapter2), so the check is
+// direct rather than a generic registry; aidById/aidContent close over
+// module-level `cur`, so it's swapped to chapter 1's data for this one
+// pass rather than duplicating their content-rendering branches.
+// WP14 item 10: one chapter's own tester-menu catalog, read directly
+// off its data object (no `cur` swap needed -- this never calls
+// aidById/aidContent, which are the only functions that actually
+// close over `cur`).
+function chapterRegistryEntry(id, titleHe, data) {
+  if (!data) return { id, titleHe, subchapters: [], exercises: [] };
+  return {
+    id,
+    titleHe,
+    subchapters: (data.SUBCHAPTERS || []).map((sub) => ({ id: sub.id, titleHe: sub.title_he, firstStep: sub.steps[0] })),
+    exercises: (data.TESTER_EXERCISES || []).map((ex) => ({ id: ex.id, titleHe: ex.title_he, step: ex.step })),
+  };
+}
+
+function earlierChapterAidPages() {
+  if (activeChapter !== "chapter2" || !allCurriculumData) return [];
+  const savedCur = cur;
+  cur = allCurriculumData;
+  try {
+    return (cur.AIDS || []).map((aid) => ({ id: aid.id, titleHe: aid.title_he, ...aidContent(aid.id) }));
+  } finally {
+    cur = savedCur;
+  }
+}
+
 // WP11 #4: flat list, no subchapter grouping.
 function buildAidsPayload(step, phase) {
   const aidsState = state.aids || {};
   const unlockedIds = deriveUnlockedAidIds(step, phase, aidsState.unlocked || []);
-  const pages = unlockedIds.map((aidId) => {
+  const pages = earlierChapterAidPages();
+  unlockedIds.forEach((aidId) => {
     const aid = aidById(aidId);
-    return {
-      id: aidId,
-      titleHe: aid.title_he,
-      ...aidContent(aidId),
-    };
+    pages.push({ id: aidId, titleHe: aid.title_he, ...aidContent(aidId) });
   });
   return {
     unlocked: pages,
@@ -342,6 +395,8 @@ function saveState() {
 // module-level constants' own comment on why Chapter 1's key is
 // unchanged.
 export function init(curriculumData, chapter = "chapter1") {
+  allCurriculumData = curriculumData;
+  activeChapter = chapter;
   cur = chapter === "chapter2" ? curriculumData.chapter2 : curriculumData;
   storageKey = chapter === "chapter2" ? STORAGE_KEY_CHAPTER2 : STORAGE_KEY_CHAPTER1;
   state = loadState();
@@ -353,6 +408,24 @@ export function init(curriculumData, chapter = "chapter1") {
   if (redirects[state.step]) {
     state.step = redirects[state.step];
     saveState();
+  }
+  // WP14 item 10: every entry into a chapter (an ordinary resume, the
+  // chapter picker, or a tester-menu jump) keeps this marker current.
+  try {
+    sessionStorage.setItem(STORAGE_KEY_ACTIVE_CHAPTER, chapter);
+  } catch {
+    // Private browsing / storage blocked -- app.js's own original
+    // progress-based heuristic is the fallback.
+  }
+}
+
+// WP14 item 10: which chapter app.js's startLesson() should prefer,
+// when it has progress -- see the module-level constant's own comment.
+export function lastActiveChapter() {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY_ACTIVE_CHAPTER);
+  } catch {
+    return null;
   }
 }
 
@@ -423,9 +496,16 @@ export function buildBootstrap() {
   // private lab app's bootstrap carries none of this.
   const currentSub = subchapterOf(baseStep);
   payload.tester = {
+    activeChapter,
     currentSubchapterId: currentSub ? currentSub.id : null,
     subchapters: cur.SUBCHAPTERS.map((sub) => ({ id: sub.id, titleHe: sub.title_he, firstStep: sub.steps[0] })),
     exercises: cur.TESTER_EXERCISES.map((ex) => ({ id: ex.id, titleHe: ex.title_he, step: ex.step })),
+    // WP14 item 10: every playable chapter's own registry (title,
+    // subchapters, exercises) -- read directly off the full bundle,
+    // never off this request's own active `cur`, so choosing a
+    // chapter in the menu never needs this attempt's own content
+    // module to change first.
+    chapters: [chapterRegistryEntry("chapter1", "פרק 1", allCurriculumData), chapterRegistryEntry("chapter2", "פרק 2", (allCurriculumData || {}).chapter2)],
   };
 
   const kind = config.kind;
@@ -446,6 +526,9 @@ export function buildBootstrap() {
     // shows a different board per card index.
     if ("card_board_fens" in config) content.cardBoardFens = config.card_board_fens;
     if ("card_last_moves" in config) content.cardLastMoves = config.card_last_moves;
+    // WP14 items 17-19: a per-card attack arrow, cleared the instant a
+    // different card is shown.
+    if ("card_reveal_diagonals" in config) content.cardRevealDiagonals = config.card_reveal_diagonals;
     if ("highlight_squares" in config) content.highlightSquares = config.highlight_squares;
     if ("find_square" in config) {
       content.found = Boolean((phase.intro || {}).found);
@@ -546,6 +629,9 @@ export function buildBootstrap() {
         // instead marks a fixed square pair (e.g. the bishop's own
         // diagonal to f1) -- shown only once this review is reached.
         revealDiagonal: config.reveal_diagonal || null,
+        // WP14 items 5-6: two independent predictions never play the
+        // corrective cue -- see curriculum.js's renderFeedback.
+        neutralFeedback: Boolean(config.neutral_feedback),
       };
     }
   } else if (kind === "play_task") {
@@ -563,10 +649,21 @@ export function buildBootstrap() {
       successMessageHe: completed ? playState.success_message_he || config.success_message_he : null,
       // WP12 #2: see app/curriculum_runner.py's identical field.
       revealDiagonal: completed ? config.reveal_diagonal || null : null,
+      // WP14 items 15-16: see app/curriculum_runner.py's identical field.
+      revealControlSquare: completed ? config.reveal_control_square || null : null,
       terminal,
       terminalMessageHe: terminal
-        ? terminalMessageHe(config, terminal, playState.fen, playState.terminal_piece, playState.terminal_square)
+        ? terminalMessageHe(
+            config, terminal, playState.fen, playState.terminal_piece, playState.terminal_square,
+            playState.terminal_attacker || null
+          )
         : null,
+      // WP14 item 2: resuming a frozen "safe_square" miss must show the
+      // same attacker arrow the live response did.
+      terminalArrow:
+        terminal && playState.terminal_attacker
+          ? { from: playState.terminal_attacker.square, to: playState.terminal_square }
+          : null,
       lastMove: playState.last_move || null,
       viewed: Boolean(phase.viewed),
       // WP9A item 2: the play_task counterpart of a drill's own preview
@@ -584,7 +681,9 @@ export function buildBootstrap() {
     payload.content = {
       cardsHe: config.cards_he,
       boardFen: config.board_fen,
-      legendHe: config.legend_he || null,
+      // WP14 item 11: a compact מקרא, real cue samples beside each
+      // entry -- rendered client-side from the actual cue classes.
+      legendEntries: config.legend_entries || null,
       hintHe: config.hint_he || null,
       viewed: Boolean(phase.viewed),
       requiredSquares: required,
@@ -605,7 +704,11 @@ export function buildBootstrap() {
       chosenOptionId: answered ? reflection.chosenOptionId : null,
       correct: answered ? reflection.correct : null,
       feedbackHe: answered ? config.feedback_he[reflection.correct ? "T" : "F"] : null,
-      allowSwitching: true,
+      // WP14 items 12-13: "color a3 red and c3 green... with
+      // cross/check plus accessible labels" needs to know which option
+      // was actually correct -- withheld until answered.
+      acceptedOptionId: answered ? config.accepted : null,
+      highlightSquares: config.highlight_squares || null,
     };
   } else if (kind === "guided_game") {
     const game = phase.guided || seedPhaseState(step).guided;
@@ -619,6 +722,8 @@ export function buildBootstrap() {
       turnIndex,
       totalTurns: turns.length,
       instructionHe: currentTurn ? currentTurn.instruction_he : null,
+      // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
+      targetSquares: currentTurn ? currentTurn.target_squares || null : null,
       lastMove: game.last_move || null,
       hintHe: turnIndex < hints.length ? hints[turnIndex] : null,
       run: typeof phase.run === "number" ? phase.run : 1,
@@ -916,7 +1021,15 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     } catch (exc) {
       return { status: 409, json: { legal: false, error: String(exc.message || exc) } };
     }
-    return ok({ applied: false, wrongTask: true, message_he: config.wrong_task_message_he || "", fen });
+    // WP14 item 31: inspect the submitted move's *origin* first -- a
+    // legal move by any other piece gets the generic redirect; only a
+    // legal move by the actually-named piece that still fails the
+    // task gets the piece-specific feedback.
+    const expectedFrom = config.expected_from_square;
+    const messageHe = expectedFrom && fromSq !== expectedFrom
+      ? config.wrong_piece_message_he || config.wrong_task_message_he || ""
+      : config.wrong_task_message_he || "";
+    return ok({ applied: false, wrongTask: true, message_he: messageHe, fen });
   }
 
   let result;
@@ -931,6 +1044,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   let opponentMove = null;
   let completed = false;
   let terminalReason = null;
+  let terminalAttacker = null; // WP14 item 2: see the "safe_square" branch below.
+  let learnerAttackArrow = null; // WP14 items 17-19: see the "develop_and_attack" branch below.
 
   if (accept.type === "checkmate") {
     if (result.checkmate) {
@@ -972,6 +1087,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     const threatens = ce.controlsSquare(newFen, toSq, accept.target_square);
     if (developed && threatens) {
       completed = true;
+      // WP14 items 17-19: "make the attack visible during the pause
+      // before the queen retreats."
+      learnerAttackArrow = { from: toSq, to: accept.target_square };
       if (config.opponent_reply) {
         const reply = config.opponent_reply;
         const oppResult = ce.applyMove(newFen, reply.from, reply.to, reply.promotion || null);
@@ -987,10 +1105,17 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       terminalReason = "no_new_threat";
     }
   } else if (accept.type === "safe_square") {
-    // WP13: "move this piece somewhere the opponent cannot immediately
-    // recapture it."
-    if (ce.anyEnemyControls(newFen, result.color, toSq)) {
+    // WP14 item 2: "move this piece somewhere the opponent cannot
+    // immediately recapture it" -- graded by actually enumerating the
+    // opponent's own *legal* captures of the landing square
+    // (ce.legalCapturers, which accounts for pins, unlike WP13's
+    // anyEnemyControls), so a real attacker can be named. When several
+    // pieces could capture, one actual attacker is named/arrowed --
+    // which one is not pedagogically significant.
+    const capturers = ce.legalCapturers(newFen, toSq);
+    if (capturers.length) {
       terminalReason = "unsafe_square";
+      terminalAttacker = capturers[0];
     } else {
       completed = true;
     }
@@ -1032,6 +1157,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         // WP13: the destination square, for `unsafe_square`'s own
         // templated message.
         terminal_square: toSq,
+        // WP14 item 2: the real attacker (type + origin) -- carried
+        // forward so a refresh/resume shows the identical message/arrow.
+        terminal_attacker: terminalAttacker,
       },
       run,
     };
@@ -1039,7 +1167,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     return ok({
       applied: true,
       terminal: terminalReason,
-      message_he: terminalMessageHe(config, terminalReason, newFen, result.piece, toSq) || "",
+      message_he: terminalMessageHe(config, terminalReason, newFen, result.piece, toSq, terminalAttacker) || "",
       fen: newFen,
       learnerFen,
       run,
@@ -1047,6 +1175,10 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       capture: result.capture,
       check: result.check,
       opponentMove,
+      // WP14 item 2: "keep the failed landing visible for inspection"
+      // -- an arrow from the real attacker to the square it would
+      // capture on.
+      terminalArrow: terminalAttacker ? { from: terminalAttacker.square, to: toSq } : null,
       pauseMs,
     });
   }
@@ -1080,6 +1212,11 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     successMessageHe,
     // WP12 #2: see build_bootstrap's identical field.
     revealDiagonal: completed ? config.reveal_diagonal || null : null,
+    // WP14 items 15-16: see build_bootstrap's identical field.
+    revealControlSquare: completed ? config.reveal_control_square || null : null,
+    // WP14 items 17-19: a purely transient playback detail -- never
+    // persisted.
+    learnerAttackArrow,
   });
 }
 
@@ -1174,7 +1311,11 @@ export function singleChoiceSubmit({ option_id: optionId }) {
 
   const existing = state.reflections[step];
   if (existing && "chosenOptionId" in existing) {
-    return ok({ applied: true, correct: existing.correct, feedback_he: config.feedback_he[existing.correct ? "T" : "F"] });
+    return ok({
+      applied: true, correct: existing.correct,
+      feedback_he: config.feedback_he[existing.correct ? "T" : "F"],
+      accepted_option_id: config.accepted,
+    });
   }
 
   if (!config.options.some((opt) => opt.id === optionId)) return bad("unknown option_id");
@@ -1186,6 +1327,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
     applied: true, correct,
     cue: correct ? "success_chime" : "corrective",
     feedback_he: config.feedback_he[correct ? "T" : "F"],
+    accepted_option_id: config.accepted,
   });
 }
 
@@ -1222,6 +1364,10 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
 
   const result = ce.applyMove(fen, fromSq, toSq, promotion || null);
   let newFen = result.fen;
+  // WP14 item 24: the position right after the learner's own move,
+  // before any opponent reply -- see app/curriculum_runner.py's
+  // identical `learnerFen`/`newFen` split.
+  const learnerFen = newFen;
   let opponentMove = null;
   const reply = accepted.reply || turn.reply;
   if (reply) {
@@ -1244,11 +1390,13 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   const nextTurn = newTurnIndex < turns.length ? turns[newTurnIndex] : null;
   const hints = config.hint_by_turn_he || [];
   return ok({
-    applied: true, legal: true, fen: newFen, san: result.san,
+    applied: true, legal: true, fen: newFen, learnerFen, san: result.san,
     opponentMove, messageHe,
     turnIndex: newTurnIndex, totalTurns: turns.length, completed: finished,
     nextInstructionHe: nextTurn ? nextTurn.instruction_he : null,
     nextHintHe: newTurnIndex < hints.length ? hints[newTurnIndex] : null,
+    // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
+    nextTargetSquares: nextTurn ? nextTurn.target_squares || null : null,
     pauseMs: opponentMove ? 750 : null,
   });
 }
@@ -1377,7 +1525,20 @@ export function finishSession() {
 // is decided consistently with that: nothing to onboard if nothing is
 // unlocked yet, and already "done" (no belated first-use nudge) if one
 // or more aids are already unlocked by the jump itself.
-export function testerJump({ step }) {
+export function testerJump({ step, chapter }) {
+  // WP14 item 10: "choose a chapter, then a subchapter or named
+  // exercise." A cross-chapter jump switches `cur`/`storageKey`/
+  // `state` and the active-chapter marker to the *target* chapter
+  // first (reusing init() -- including its own retired-checkpoint
+  // redirect and "load this chapter's own existing saved state if any"
+  // behavior), then applies the exact same reseed this already did
+  // for a same-chapter jump. The page reload the caller does next
+  // re-inits fresh either way, so leaving `cur` pointed at the new
+  // chapter here is never a stale/transient concern.
+  if (chapter && chapter !== activeChapter) {
+    if (chapter !== "chapter1" && chapter !== "chapter2") return bad("unknown chapter");
+    init(allCurriculumData, chapter);
+  }
   if (typeof step !== "string" || !cur.STEP_ORDER.includes(step)) {
     return bad("unknown step");
   }
@@ -1391,7 +1552,7 @@ export function testerJump({ step }) {
     aids: { unlocked, onboarding: unlocked.length ? "done" : null },
   };
   saveState();
-  return ok({ applied: true, step });
+  return ok({ applied: true, step, chapter: activeChapter });
 }
 
 // --- Board-preview helpers (the two /preview/api/* endpoints curriculum.js

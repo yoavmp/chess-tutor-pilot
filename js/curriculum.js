@@ -465,15 +465,31 @@ import { postLesson as localPostLesson } from "./local_api.js";
   let testerFiveCount = 0;
   let testerPanelEls = null;
   let testerLastTrigger = null;
+  // WP14 item 10: which chapter the menu is currently *browsing* --
+  // starts on whichever chapter this session is actually in, but
+  // choosing a different one here only changes what the menu shows
+  // until an actual jump is made (cancel/close leaves the running
+  // task, and this chapter selection, untouched).
+  let testerBrowseChapterId = testerMeta ? testerMeta.activeChapter : null;
+
+  function testerChapterData(id) {
+    return (testerMeta.chapters || []).find(function (c) {
+      return c.id === id;
+    });
+  }
 
   function testerSubchapterIndex(id) {
-    return testerMeta.subchapters.findIndex(function (s) {
+    const chapterData = testerChapterData(testerBrowseChapterId);
+    return chapterData.subchapters.findIndex(function (s) {
       return s.id === id;
     });
   }
 
-  function jumpTo(targetStep) {
-    postLesson("/session/" + num + "/lesson/tester/jump", { step: targetStep }).then(function (result) {
+  function jumpTo(targetStep, targetChapter) {
+    postLesson("/session/" + num + "/lesson/tester/jump", {
+      step: targetStep,
+      chapter: targetChapter || testerBrowseChapterId,
+    }).then(function (result) {
       if (result.json && result.json.applied) location.reload();
     });
   }
@@ -517,37 +533,77 @@ import { postLesson as localPostLesson } from "./local_api.js";
     return { backdrop: backdrop, body: body, closeBtn: closeBtn };
   }
 
+  // WP14 item 10: "choose a chapter, then a subchapter or named
+  // exercise" -- a row of chapter buttons above the existing
+  // subchapter/exercise lists, which now source from whichever
+  // chapter is being *browsed*, not always the running one.
+  function renderChapterRow() {
+    const row = document.createElement("div");
+    row.className = "aids-index";
+    (testerMeta.chapters || []).forEach(function (chapterEntry) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "aids-index-item";
+      const isBrowsed = chapterEntry.id === testerBrowseChapterId;
+      const isRunning = chapterEntry.id === testerMeta.activeChapter;
+      btn.textContent = chapterEntry.titleHe + (isRunning ? " (פעיל)" : "");
+      if (isBrowsed) btn.classList.add("is-explored");
+      btn.addEventListener("click", function () {
+        testerBrowseChapterId = chapterEntry.id;
+        renderTesterMenu();
+      });
+      row.appendChild(btn);
+    });
+    return row;
+  }
+
   function renderTesterMenu() {
     testerPanelEls.body.innerHTML = "";
-    const currentIdx = testerSubchapterIndex(testerMeta.currentSubchapterId);
-    const current = testerMeta.subchapters[currentIdx];
+    const browsingActive = testerBrowseChapterId === testerMeta.activeChapter;
+    const chapterData = testerChapterData(testerBrowseChapterId);
+    const currentIdx = browsingActive ? testerSubchapterIndex(testerMeta.currentSubchapterId) : -1;
+    const current = browsingActive ? chapterData.subchapters[currentIdx] : null;
+
+    const chapterHeading = document.createElement("p");
+    chapterHeading.className = "aids-subchapter-title";
+    chapterHeading.textContent = "פרק";
+    testerPanelEls.body.appendChild(chapterHeading);
+    testerPanelEls.body.appendChild(renderChapterRow());
 
     const currentLine = document.createElement("p");
     currentLine.className = "aids-page-explanation";
-    currentLine.textContent = "פרק נוכחי: " + (current ? current.titleHe : "--");
+    currentLine.textContent = browsingActive
+      ? "תת-פרק נוכחי: " + (current ? current.titleHe : "--")
+      : "עוברים לפרק אחר -- אין מיקום נוכחי להציג.";
     testerPanelEls.body.appendChild(currentLine);
 
-    const navRow = document.createElement("div");
-    navRow.className = "pager-nav";
-    const prevBtn = document.createElement("button");
-    prevBtn.type = "button";
-    prevBtn.className = "secondary-button";
-    prevBtn.textContent = "הקודם";
-    prevBtn.disabled = currentIdx <= 0;
-    prevBtn.addEventListener("click", function () {
-      jumpTo(testerMeta.subchapters[currentIdx - 1].firstStep);
-    });
-    const nextBtn = document.createElement("button");
-    nextBtn.type = "button";
-    nextBtn.className = "secondary-button";
-    nextBtn.textContent = "הבא";
-    nextBtn.disabled = currentIdx === -1 || currentIdx >= testerMeta.subchapters.length - 1;
-    nextBtn.addEventListener("click", function () {
-      jumpTo(testerMeta.subchapters[currentIdx + 1].firstStep);
-    });
-    navRow.appendChild(prevBtn);
-    navRow.appendChild(nextBtn);
-    testerPanelEls.body.appendChild(navRow);
+    // Prev/Next only make sense relative to a *running* position --
+    // browsing a different chapter has none, so they're hidden there
+    // rather than disabled-but-visible, which would wrongly imply a
+    // "current" position still exists.
+    if (browsingActive) {
+      const navRow = document.createElement("div");
+      navRow.className = "pager-nav";
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "secondary-button";
+      prevBtn.textContent = "הקודם";
+      prevBtn.disabled = currentIdx <= 0;
+      prevBtn.addEventListener("click", function () {
+        jumpTo(chapterData.subchapters[currentIdx - 1].firstStep);
+      });
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "secondary-button";
+      nextBtn.textContent = "הבא";
+      nextBtn.disabled = currentIdx === -1 || currentIdx >= chapterData.subchapters.length - 1;
+      nextBtn.addEventListener("click", function () {
+        jumpTo(chapterData.subchapters[currentIdx + 1].firstStep);
+      });
+      navRow.appendChild(prevBtn);
+      navRow.appendChild(nextBtn);
+      testerPanelEls.body.appendChild(navRow);
+    }
 
     const subHeading = document.createElement("p");
     subHeading.className = "aids-subchapter-title";
@@ -555,11 +611,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
     testerPanelEls.body.appendChild(subHeading);
     const subList = document.createElement("div");
     subList.className = "aids-index";
-    testerMeta.subchapters.forEach(function (sub, idx) {
+    chapterData.subchapters.forEach(function (sub, idx) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "aids-index-item";
-      btn.textContent = sub.titleHe + (idx === currentIdx ? " (נוכחי)" : "");
+      btn.textContent = sub.titleHe + (browsingActive && idx === currentIdx ? " (נוכחי)" : "");
       btn.addEventListener("click", function () {
         jumpTo(sub.firstStep);
       });
@@ -573,7 +629,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     testerPanelEls.body.appendChild(exHeading);
     const exList = document.createElement("div");
     exList.className = "aids-index";
-    testerMeta.exercises.forEach(function (ex) {
+    chapterData.exercises.forEach(function (ex) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "aids-index-item";
@@ -590,6 +646,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     if (!testerMeta) return;
     if (!testerPanelEls) testerPanelEls = buildTesterPanel();
     testerLastTrigger = document.activeElement;
+    // WP14 item 10: always reopens on the chapter actually running --
+    // "cancel leaves the current task intact" includes this choice.
+    testerBrowseChapterId = testerMeta.activeChapter;
     renderTesterMenu();
     testerPanelEls.backdrop.hidden = false;
     testerPanelEls.closeBtn.focus();
@@ -927,6 +986,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
         const btn = B.squareButton(introSquares, sq);
         if (btn) B.addCue(btn, "cue-highlight");
       });
+      // WP14 items 17-19: a per-card attack arrow, cleared the instant
+      // a different card is shown.
+      B.clearArrow(built.boardDiv);
+      const revealDiagonal = content.cardRevealDiagonals && content.cardRevealDiagonals[String(idx)];
+      if (revealDiagonal) {
+        B.drawArrow(built.boardDiv, introSquares, revealDiagonal.from, revealDiagonal.to);
+      }
     }
 
     if (content.cardBoardFens || content.highlightSquares) {
@@ -1473,7 +1539,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
       // Storage blocked: stays silent, same as any other restore.
     }
     if (justSubmittedFeedback) {
-      playSound(content.predictCorrect && content.explainCorrect ? "success_chime" : "corrective");
+      // WP14 items 5-6: two independent predictions never get the
+      // negative/corrective cue -- only a positive one when both
+      // happen to be right, otherwise silence.
+      if (content.predictCorrect && content.explainCorrect) {
+        playSound("success_chime");
+      } else if (!content.neutralFeedback) {
+        playSound("corrective");
+      }
     }
 
     window.ChessTutorBoard.initChess(built.boardDiv, {
@@ -1560,6 +1633,57 @@ import { postLesson as localPostLesson } from "./local_api.js";
   // preview card. See app/static/js/curriculum.js's identical
   // renderer -- same shape, ported 1:1, only the sendEvent telemetry
   // call (not present in this pilot) is dropped.
+  // WP14 item 11: a compact מקרא under the bubble, built from real
+  // miniature samples of the actual on-board cues -- see
+  // app/static/js/curriculum.js's identical renderer.
+  function miniArrowSample() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "mini-legend-arrow");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 22 22");
+    const markerId = "mini-legend-arrow-head-" + Math.random().toString(36).slice(2);
+    svg.innerHTML =
+      '<defs><marker id="' + markerId + '" markerWidth="8" markerHeight="8" refX="4" refY="4" ' +
+      'orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 Z" class="board-arrow-point"/></marker></defs>' +
+      '<line x1="4" y1="18" x2="18" y2="4" class="board-arrow-line" marker-end="url(#' + markerId + ')"/>';
+    return svg;
+  }
+
+  function miniCueSwatch(cueClass) {
+    const wrap = document.createElement("div");
+    wrap.className = "mini-legend-swatch";
+    const cue = document.createElement("span");
+    cue.className = "cue " + cueClass;
+    wrap.appendChild(cue);
+    return wrap;
+  }
+
+  function buildMiniLegend(entries) {
+    const wrap = document.createElement("div");
+    wrap.className = "mini-legend";
+    const title = document.createElement("p");
+    title.className = "mini-legend-title";
+    title.textContent = "מקרא";
+    wrap.appendChild(title);
+    const rows = {};
+    entries.forEach(function (entry) {
+      const row = document.createElement("div");
+      row.className = "mini-legend-row";
+      row.appendChild(entry.cue === "arrow" ? miniArrowSample() : miniCueSwatch("cue-" + entry.cue));
+      const label = document.createElement("span");
+      label.innerHTML = window.ChessNotation.wrapLtrTokens(entry.label_he);
+      row.appendChild(label);
+      if (entry.cue === "protected") row.hidden = true;
+      wrap.appendChild(row);
+      rows[entry.cue] = row;
+    });
+    wrap.setProtectedVisible = function (visible) {
+      if (rows.protected) rows.protected.hidden = !visible;
+    };
+    return wrap;
+  }
+
   function renderPieceInspector(root) {
     const built = buildLessonLayout("chess-board");
     root.appendChild(built.layout);
@@ -1569,11 +1693,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
     B.renderPieces(squares, B.parseFenBoard(content.boardFen));
 
-    if (content.legendHe) {
-      const legend = document.createElement("p");
-      legend.className = "piece-inspector-legend";
-      legend.innerHTML = window.ChessNotation.wrapLtrTokens(content.legendHe);
-      built.panel.appendChild(legend);
+    let miniLegend = null;
+    if (content.legendEntries && content.legendEntries.length) {
+      miniLegend = buildMiniLegend(content.legendEntries);
+      built.panel.insertBefore(miniLegend, built.bishop.nextSibling);
     }
 
     const requiredSquares = content.requiredSquares || [];
@@ -1614,6 +1737,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (originSquare) {
         const originBtn = B.squareButton(squares, originSquare);
         if (originBtn) originBtn.classList.add("is-selected");
+      }
+      if (miniLegend) {
+        miniLegend.setProtectedVisible(control.some(function (entry) {
+          return entry.protected;
+        }));
       }
     }
 
@@ -1719,25 +1847,38 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
   // WP13: a one-part scored multiple-choice question with no separate
   // reason/explain phase.
+  // WP14 items 12-13: a small check/cross glyph for a single_choice
+  // option, once answered.
+  function singleChoiceIcon(isCorrect) {
+    const icon = document.createElement("span");
+    icon.className = "single-choice-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = isCorrect
+      ? '<svg viewBox="0 0 24 24" width="100%" height="100%"><path d="M4 12.5l4.5 4.5L20 5.5" ' +
+        'fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="100%" height="100%"><path d="M5 5l14 14M19 5L5 19" ' +
+        'fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg>';
+    return icon;
+  }
+
   function renderSingleChoice(root) {
     const built = buildLessonLayout("chess-board");
     root.appendChild(built.layout);
     built.refitBoard();
 
     if (content.boardFen) {
-      window.ChessTutorBoard.initChess(built.boardDiv, {
-        initialFen: content.boardFen,
-        sideEl: built.sideEl,
-        historyEl: built.historyEl,
-        messageEl: built.messageEl,
-        orientation: orientation,
-      }).lock();
+      const B = window.ChessTutorBoard;
+      const boardSquares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+      B.renderPieces(boardSquares, B.parseFenBoard(content.boardFen));
+      (content.highlightSquares || []).forEach(function (sq) {
+        const btn = B.squareButton(boardSquares, sq);
+        if (btn) B.addCue(btn, "cue-highlight");
+      });
     }
 
-    const prompt = document.createElement("p");
-    prompt.className = "lesson-prompt";
-    prompt.innerHTML = window.ChessNotation.wrapLtrTokens(content.promptHe);
-    built.panel.insertBefore(prompt, built.bishop.nextSibling);
+    // WP14 items 12-13: the question lives in the bishop bubble,
+    // shown on first paint -- not a separate prompt paragraph.
+    built.bishop.say(content.promptHe);
 
     const feedback = document.createElement("p");
     feedback.className = "lesson-task-feedback";
@@ -1746,6 +1887,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     let answered = !!content.answered;
     let chosenOptionId = content.chosenOptionId || null;
+    let acceptedOptionId = content.acceptedOptionId || null;
     if (answered && content.feedbackHe) {
       feedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.feedbackHe);
     }
@@ -1754,25 +1896,44 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const optionsRow = document.createElement("div");
     optionsRow.className = "lesson-options-row";
     const buttons = {};
+
+    function markButtons() {
+      if (!acceptedOptionId) return;
+      Object.keys(buttons).forEach(function (id) {
+        const btn = buttons[id];
+        btn.querySelectorAll(".single-choice-icon").forEach(function (el) {
+          el.remove();
+        });
+        const isCorrect = id === acceptedOptionId;
+        btn.classList.remove("is-correct-choice", "is-incorrect-choice");
+        btn.classList.add(isCorrect ? "is-correct-choice" : "is-incorrect-choice");
+        btn.appendChild(singleChoiceIcon(isCorrect));
+        btn.setAttribute(
+          "aria-label",
+          btn.dataset.labelHe + (isCorrect ? " -- תשובה נכונה" : " -- תשובה שגויה")
+        );
+      });
+    }
+
     (content.options || []).forEach(function (opt) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "secondary-button";
       btn.textContent = opt.label_he;
+      btn.dataset.labelHe = opt.label_he;
       if (answered && opt.id === chosenOptionId) btn.classList.add("is-selected");
       btn.addEventListener("click", function () {
-        if (answered && !content.allowSwitching) return;
+        if (answered) return;
         postLesson("/session/" + num + "/lesson/single_choice/submit", { option_id: opt.id }).then(function (result) {
           if (handledStale(result)) return;
           if (result.status !== 200) return;
           answered = true;
           chosenOptionId = opt.id;
-          Object.values(buttons).forEach(function (b) {
-            b.classList.remove("is-selected");
-          });
+          acceptedOptionId = result.json.accepted_option_id || acceptedOptionId;
           btn.classList.add("is-selected");
           feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.feedback_he || "");
           playSound(result.json.cue || (result.json.correct ? "success_chime" : "corrective"));
+          markButtons();
           updateContinueVisibility();
         });
       });
@@ -1781,6 +1942,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
     built.panel.appendChild(optionsRow);
     built.panel.appendChild(feedback);
+    markButtons();
 
     const actions = lessonActions();
     const continueBtn = primaryButton("המשך לשלב הבא");
@@ -1813,14 +1975,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
     let viewed = !!content.viewed;
     let viewedSent = viewed;
 
-    const instruction = document.createElement("p");
-    instruction.className = "lesson-prompt";
-    built.panel.insertBefore(instruction, built.bishop.nextSibling);
+    // WP14 items 21-23/30: the task instruction lives once, in the
+    // bishop bubble -- no separate "under-bubble" paragraph duplicating
+    // the identical text.
     function setInstruction(text) {
-      instruction.innerHTML = window.ChessNotation.wrapLtrTokens(text || "");
       built.bishop.say(text || "");
     }
-    setInstruction("נסו בעצמכם. " + (content.instructionHe || ""));
+    // WP14 item 4: bold throughout, including this dynamically
+    // populated instruction.
+    setInstruction("**נסו בעצמכם**. " + (content.instructionHe || ""));
 
     const hintBtn = document.createElement("button");
     hintBtn.type = "button";
@@ -1869,7 +2032,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
     const continueBtn = primaryButton("המשך לשלב הבא");
     continueBtn.hidden = !completed;
-    continueBtn.addEventListener("click", function () {
+    // WP14 item 24: "preserve audio" -- see
+    // app/static/js/curriculum.js's identical pendingSuccessAudio.
+    let pendingSuccessAudio = null;
+    continueBtn.addEventListener("click", async function () {
+      continueBtn.disabled = true;
+      if (pendingSuccessAudio) await pendingSuccessAudio;
       advanceOrShowError(built.panel, continueBtn);
     });
     actions.appendChild(resetBtn);
@@ -1878,6 +2046,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
     let selected = null;
+    let focusSquare = "a1";
+    // WP14 items 21-23/30: visibly mark the current turn's exercise
+    // targets (e.g. c4/b5) -- cleared the instant the move is applied.
+    let targetSquares = content.targetSquares || [];
+    // WP14 item 24: true only during the teaching pause between the
+    // learner's own move and the opponent's staged reply.
+    let locked = false;
 
     function paintLastMove() {
       if (!lastMove) return;
@@ -1885,6 +2060,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const toBtn = B.squareButton(squares, lastMove.to);
       if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
       if (toBtn) B.addCue(toBtn, "cue-lastmove");
+    }
+
+    function paintTargetSquares() {
+      targetSquares.forEach(function (sq) {
+        const btn = B.squareButton(squares, sq);
+        if (btn) B.addCue(btn, "cue-highlight");
+      });
     }
 
     function render() {
@@ -1897,18 +2079,75 @@ import { postLesson as localPostLesson } from "./local_api.js";
         btn.classList.remove("is-selected");
       });
       paintLastMove();
+      paintTargetSquares();
     }
     render();
 
+    // WP14 item 32: selecting always owns the on-board highlight
+    // directly (there is no async legal-moves fetch in this guided-
+    // game shape to race against), so a friendly-piece switch just
+    // moves it -- immediately, synchronously -- instead of the old
+    // code's only move: treat any second click as a destination and
+    // fire a doomed move request.
+    function select(square) {
+      if (selected) B.squareButton(squares, selected).classList.remove("is-selected");
+      selected = square;
+      B.squareButton(squares, selected).classList.add("is-selected");
+    }
+
     function deselect() {
+      if (selected) B.squareButton(squares, selected).classList.remove("is-selected");
       selected = null;
       B.clearArrow(built.boardDiv);
     }
 
+    function wait(ms) {
+      return new Promise(function (resolve) {
+        setTimeout(resolve, ms);
+      });
+    }
+
+    // WP14 item 24: show the accepted learner move first, start the
+    // ~750ms teaching pause from its visible render, then show the
+    // opponent's move with its own last-move marks and arrow -- see
+    // app/static/js/curriculum.js's identical function.
+    async function playStaged(body, learnerFrom, learnerTo, learnerCue) {
+      fen = body.learnerFen || body.fen;
+      lastMove = { from: learnerFrom, to: learnerTo };
+      render();
+      const learnerDone = playSoundToEnd(learnerCue);
+
+      if (!body.opponentMove) {
+        return learnerDone;
+      }
+
+      locked = true;
+      const pauseMs = body.pauseMs || 750;
+      await wait(pauseMs);
+      locked = false;
+      fen = body.fen;
+      lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
+      targetSquares = body.nextTargetSquares || [];
+      render();
+      B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
+      const opponentDone = playSoundToEnd(pickMoveCue(body.opponentMove));
+      return Promise.all([learnerDone, opponentDone]);
+    }
+
     async function submitMove(fromSq, toSq) {
       const result = await postLesson("/session/" + num + "/lesson/guided/move", { from: fromSq, to: toSq });
-      deselect();
       if (handledStale(result)) return;
+      // WP14 item 32: a legal-but-wrong-task move (handled below, via
+      // `wrongTask`) and a genuinely illegal destination are distinct
+      // server outcomes (409 + `legal: false` for the latter) -- both
+      // are a normal part of play, neither one a save/persistence
+      // failure, so neither should land on the generic error path.
+      if (result.status === 409 && result.json && result.json.legal === false) {
+        sendEvent("illegal_attempt", { from: fromSq, to: toSq });
+        taskFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
+        playSound("corrective");
+        return;
+      }
       if (result.status !== 200) {
         showSaveError(built.panel, "שמירת המהלך נכשלה. נסו שוב.");
         return;
@@ -1921,34 +2160,58 @@ import { postLesson as localPostLesson } from "./local_api.js";
         render();
         return;
       }
-      fen = body.fen;
-      lastMove = body.opponentMove ? { from: body.opponentMove.from, to: body.opponentMove.to } : { from: fromSq, to: toSq };
-      render();
+      if (!body.opponentMove) targetSquares = body.nextTargetSquares || [];
+      const audioDone = await playStaged(body, fromSq, toSq, body.completed ? "success_chime" : "move");
       taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.messageHe || "");
       completed = !!body.completed;
       if (completed) {
+        pendingSuccessAudio = audioDone;
         continueBtn.hidden = false;
-        playSound("success_chime");
       } else {
-        setInstruction("נסו בעצמכם. " + (body.nextInstructionHe || ""));
+        setInstruction("**נסו בעצמכם**. " + (body.nextInstructionHe || ""));
         setHint(body.nextHintHe);
-        playSound("move");
+      }
+    }
+
+    function activate(square) {
+      if (completed || locked) return;
+      if (square === selected) {
+        deselect();
+        return;
+      }
+      const piece = B.parseFenBoard(fen)[square];
+      const turn = B.sideToMove(fen);
+      if (piece && piece.color === turn) {
+        select(square);
+        return;
+      }
+      if (selected) {
+        const from = selected;
+        deselect();
+        submitMove(from, square);
       }
     }
 
     built.boardDiv.addEventListener("click", function (event) {
       const btn = event.target.closest(".square");
-      if (!btn || completed) return;
-      const square = btn.dataset.square;
-      if (selected) {
-        const from = selected;
-        deselect();
-        if (from !== square) submitMove(from, square);
-      } else if (B.parseFenBoard(fen)[square]) {
-        selected = square;
-        btn.classList.add("is-selected");
+      if (!btn) return;
+      focusSquare = btn.dataset.square;
+      B.setRovingFocus(squares, focusSquare);
+      activate(focusSquare);
+    });
+    built.boardDiv.addEventListener("keydown", function (event) {
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+      if (arrows[event.key]) {
+        event.preventDefault();
+        focusSquare = B.moveFocus(squares, focusSquare, arrows[event.key][0], arrows[event.key][1], orientation);
+        B.setRovingFocus(squares, focusSquare);
+        B.squareButton(squares, focusSquare).focus();
+      } else if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        activate(focusSquare);
       }
     });
+    B.setRovingFocus(squares, focusSquare);
 
     if (!viewedSent) {
       viewedSent = true;
@@ -1998,6 +2261,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
     let fen = content.fen;
     let selected = null;
     let destinations = {};
+    // WP14 item 32: see board.js's initChess for the identical fix --
+    // this closure duplicates the same select/destinations/activate
+    // shape, so it carries the same stale-response race and needs the
+    // same guard.
+    let selectionToken = 0;
     let lastMove = content.lastMove || null;
     let terminal = content.terminal || null;
     let gameOver = !!content.completed || !!terminal;
@@ -2146,9 +2414,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
     }
 
     async function select(square) {
+      const token = ++selectionToken;
+      // Selection transfers immediately -- the highlight moves and the
+      // old destinations are cleared before the network round-trip for
+      // the newly-selected piece's own legal moves even starts.
       selected = square;
-      const data = await B.postJson("/preview/api/chess/legal-moves", { fen: fen, square: square });
       destinations = {};
+      redrawCues();
+      const data = await B.postJson("/preview/api/chess/legal-moves", { fen: fen, square: square });
+      if (token !== selectionToken) return; // superseded by a later select()/deselect()
       data.destinations.forEach(function (d) {
         destinations[d.square] = { capture: d.capture, promotion: d.promotion };
       });
@@ -2156,6 +2430,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     }
 
     function deselect() {
+      selectionToken++;
       selected = null;
       destinations = {};
       redrawCues();
@@ -2168,8 +2443,23 @@ import { postLesson as localPostLesson } from "./local_api.js";
     }
 
     function drawRevealDiagonal() {
-      if (!content.revealDiagonal) return;
-      B.drawArrow(built.boardDiv, squares, content.revealDiagonal.from, content.revealDiagonal.to);
+      if (content.revealDiagonal) {
+        B.drawArrow(built.boardDiv, squares, content.revealDiagonal.from, content.revealDiagonal.to);
+      }
+      // WP14 items 15-16: the blue control mark alongside the arrow.
+      if (content.revealControlSquare) {
+        const btn = B.squareButton(squares, content.revealControlSquare);
+        if (btn) B.addCue(btn, "cue-control");
+      }
+    }
+
+    // WP14 item 2: "keep the failed landing visible for inspection" --
+    // the real attacker's arrow on a frozen safe_square miss, shown on
+    // first arrival and identically on a resumed/refreshed terminal
+    // state (see curriculum_runner.js's own terminalArrow field).
+    function drawTerminalArrow() {
+      if (!content.terminalArrow) return;
+      B.drawArrow(built.boardDiv, squares, content.terminalArrow.from, content.terminalArrow.to);
     }
 
     // WP12 #4: resolves as soon as the final visual state is on screen
@@ -2184,7 +2474,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
     async function playStaged(body, learnerFrom, learnerTo, learnerCue) {
       fen = body.learnerFen || body.fen;
       lastMove = { from: learnerFrom, to: learnerTo };
-      B.clearArrow(built.boardDiv);
+      // WP14 items 17-19: the learner's own attack arrow, visible
+      // during the pause before the opponent's own reply arrow
+      // (drawArrow below) replaces it.
+      if (body.learnerAttackArrow) {
+        B.drawArrow(built.boardDiv, squares, body.learnerAttackArrow.from, body.learnerAttackArrow.to);
+      } else {
+        B.clearArrow(built.boardDiv);
+      }
       render();
       const learnerDone = playSoundToEnd(learnerCue);
 
@@ -2235,6 +2532,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
         terminal = body.terminal;
         resetBtn.textContent = "נסו שוב";
         taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        content.terminalArrow = body.terminalArrow || null;
+        drawTerminalArrow();
         playSound("corrective");
         return;
       }
@@ -2250,6 +2549,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         gameOver = true;
         taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
         content.revealDiagonal = body.revealDiagonal || null;
+        content.revealControlSquare = body.revealControlSquare || null;
         drawRevealDiagonal();
         // The first success render enables Continue immediately; the
         // actual advance (a full-page reload) is the one place that
@@ -2324,6 +2624,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     B.setRovingFocus(squares, focusSquare);
     render();
     if (content.completed) drawRevealDiagonal();
+    if (terminal) drawTerminalArrow();
   }
 
   const RENDERERS = {
