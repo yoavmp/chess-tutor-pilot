@@ -191,6 +191,19 @@ function terminalMessageHe(config, terminal, fen, piece, square, attacker = null
     }
     return template && square ? template.replace("{square}", square) : config.unsafe_message_he;
   }
+  if (terminal === "queen_still_threatened") {
+    // WP17: "protect_piece"'s own miss -- same template mechanism as
+    // "unsafe_square" above, mirrors app/curriculum_runner.py's
+    // identically-named branch exactly.
+    const template = config.queen_threatened_message_he_template;
+    if (template && square && attacker) {
+      return template
+        .replace("{square}", square)
+        .replace("{attacker_he}", ATTACKER_PIECE_HE[attacker.piece] || attacker.piece)
+        .replace("{attacker_square}", attacker.square);
+    }
+    return config.queen_threatened_message_he;
+  }
   // WP12 #2 ("give check in one move"): mirrors
   // app/curriculum_runner.py's `_terminal_message_he` exactly.
   if (terminal === "no_check") {
@@ -1057,6 +1070,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   let terminalAttacker = null; // WP14 item 2: see the "safe_square" branch below.
   let learnerAttackArrow = null; // WP14 items 17-19: see the "develop_and_attack" branch below.
   let developAttackTarget = null; // WP16 item 4.3: see the "develop_and_attack" branch below.
+  let protectDefenseKind = null; // WP17: see the "protect_piece" branch below.
+  let terminalSquareOverride = null; // WP17: see the "protect_piece" branch below.
 
   if (accept.type === "checkmate") {
     if (result.checkmate) {
@@ -1141,6 +1156,32 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     } else {
       completed = true;
     }
+  } else if (accept.type === "protect_piece") {
+    // WP17: mirrors app/curriculum_runner.py's identically-named
+    // branch exactly -- any legal move is applied (any piece can save
+    // the named one), then graded by locating that piece's own square
+    // on the resulting board (its own landing square if it's the one
+    // that moved, otherwise unchanged -- a different piece can never
+    // land on an already-occupied square) and checking the same
+    // legal-capturer predicate safe_square uses.
+    const homeSquare = accept.home_square;
+    const movedHomePiece = fromSq === homeSquare;
+    const protectedSquare = movedHomePiece ? toSq : homeSquare;
+    const capturers = ce.legalCapturers(newFen, protectedSquare);
+    if (capturers.length) {
+      terminalReason = "queen_still_threatened";
+      terminalAttacker = capturers[0];
+      terminalSquareOverride = protectedSquare;
+    } else {
+      completed = true;
+      if (!movedHomePiece) {
+        protectDefenseKind = "interpose";
+      } else if (result.capture) {
+        protectDefenseKind = "capture";
+      } else {
+        protectDefenseKind = "move";
+      }
+    }
   } else {
     completed = true;
     // WP13: a matched "exact" move's own per-move override takes
@@ -1167,6 +1208,11 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
 
   const lastMove = opponentMove || { from: fromSq, to: toSq };
   const pauseMs = opponentMove ? 750 : null;
+  // WP17: "protect_piece"'s own unsafe square can be the piece's home
+  // square (it never moved) rather than the submitted move's own
+  // destination -- mirrors app/curriculum_runner.py's identical
+  // `terminal_square` override exactly.
+  const terminalSquare = terminalSquareOverride !== null ? terminalSquareOverride : toSq;
 
   if (terminalReason) {
     state.phase = {
@@ -1178,7 +1224,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         terminal_piece: result.piece,
         // WP13: the destination square, for `unsafe_square`'s own
         // templated message.
-        terminal_square: toSq,
+        terminal_square: terminalSquare,
         // WP14 item 2: the real attacker (type + origin) -- carried
         // forward so a refresh/resume shows the identical message/arrow.
         terminal_attacker: terminalAttacker,
@@ -1194,7 +1240,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       applied: true,
       terminal: terminalReason,
       message_he:
-        terminalMessageHe(config, terminalReason, newFen, result.piece, toSq, terminalAttacker, fromSq) || "",
+        terminalMessageHe(config, terminalReason, newFen, result.piece, terminalSquare, terminalAttacker, fromSq) ||
+        "",
       fen: newFen,
       learnerFen,
       run,
@@ -1205,7 +1252,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       // WP14 item 2: "keep the failed landing visible for inspection"
       // -- an arrow from the real attacker to the square it would
       // capture on.
-      terminalArrow: terminalAttacker ? { from: terminalAttacker.square, to: toSq } : null,
+      terminalArrow: terminalAttacker ? { from: terminalAttacker.square, to: terminalSquare } : null,
       pauseMs,
     });
   }
@@ -1219,6 +1266,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       // WP16 item 4.3: a "develop_and_attack" move that matched one of
       // several target squares can name the actual piece it attacked.
       (config.target_success_message_he || {})[developAttackTarget] ||
+      // WP17: a "protect_piece" success names which of the three
+      // defense methods was actually used.
+      (config.protect_success_message_he || {})[protectDefenseKind] ||
       config.success_message_he
     : null;
   state.phase = {
