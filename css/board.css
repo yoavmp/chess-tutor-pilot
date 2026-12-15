@@ -534,6 +534,19 @@
   margin: 4px 0 16px;
 }
 
+/* WP18: the comparison's own "inspect the two captures in sequence"
+   mini sub-board -- reuses .aids-board-wrap's own sizing (defined
+   below) so it stays compact alongside the feedback board. */
+.reveal-sequence {
+  margin: 12px 0;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.reveal-sequence .aids-board-wrap {
+  width: min(220px, 60%);
+}
+
 .pilot-actions {
   display: flex;
   gap: 12px;
@@ -708,6 +721,16 @@
 
 .aids-card .material-table {
   margin-bottom: 10px;
+}
+
+/* WP18 items 3/5: the two-(or-more)-page board_pager aid kind -- reuses
+   .lesson-pager's own nav/indicator as-is; only the per-page name
+   heading above the board is new. Kept compact so a two-page pager
+   still fits .aids-card's own max-height without scrolling. */
+.aids-pager-name {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  text-align: center;
 }
 
 @media (max-width: 480px) {

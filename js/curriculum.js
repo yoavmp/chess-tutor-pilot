@@ -270,6 +270,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const ringBtn = B.squareButton(squares, page.captureRingSquare);
       if (ringBtn) B.addCue(ringBtn, "cue-ring");
     }
+    // WP18 item 5: a castling pager page's own king/rook arrows,
+    // already derived server-side (curriculum_runner.js's
+    // castlingArrows) from the real move rather than hand-listed here.
+    if (page.arrows) {
+      page.arrows.forEach(function (arrow, i) {
+        B.drawArrow(boardDiv, squares, arrow.from, arrow.to, i > 0);
+      });
+    }
     return wrap;
   }
 
@@ -377,6 +385,32 @@ import { postLesson as localPostLesson } from "./local_api.js";
     } else if (page.kind === "bullets") {
       // WP13: a boardless reference page ("עקרונות הפתיחה").
       aidsPanelEls.body.appendChild(buildAidsBullets(page.bulletsHe));
+    } else if (page.kind === "board_pager") {
+      // WP18 items 3/5: two (or more) arrow-paged screens, each the
+      // actual final board of one example with its own name and short
+      // explanation -- reuses the exact same pager (RTL arrows,
+      // keyboard access, counter) every lesson card pager already has.
+      const contentDiv = document.createElement("div");
+      contentDiv.className = "aids-pager-content";
+      function renderPagerPage(idx) {
+        contentDiv.innerHTML = "";
+        const sub = page.pages[idx];
+        const name = document.createElement("h5");
+        name.className = "aids-pager-name";
+        name.textContent = sub.nameHe;
+        contentDiv.appendChild(name);
+        contentDiv.appendChild(buildAidsBoard(sub));
+        if (sub.bulletsHe) contentDiv.appendChild(buildAidsBullets(sub.bulletsHe));
+      }
+      const pager = buildPager(
+        page.pages.map(function (sub) {
+          return sub.nameHe;
+        }),
+        { onCardChange: renderPagerPage }
+      );
+      pager.setSpeak(function () {}); // no bishop speech inside the aids modal
+      aidsPanelEls.body.appendChild(pager);
+      aidsPanelEls.body.appendChild(contentDiv);
     }
 
     const compulsory = aidsOnboarding === "prompted";
@@ -1603,6 +1637,40 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
     }
 
+    // WP18: "allow inspecting the two captures in sequence" -- a small
+    // forward/back sub-pager over a fixed list of positions, reusing
+    // the exact same read-only board primitives the aids panel's own
+    // board pages already use, plus the ordinary lesson card pager.
+    if (content.revealMoveSequence && content.revealMoveSequence.length) {
+      const seqWrap = document.createElement("div");
+      seqWrap.className = "reveal-sequence";
+      const seqBoardWrap = document.createElement("div");
+      seqBoardWrap.className = "aids-board-wrap";
+      const seqBoardDiv = document.createElement("div");
+      seqBoardDiv.className = "chess-board aids-board";
+      seqBoardWrap.appendChild(seqBoardDiv);
+      const seqSquares = window.ChessTutorBoard.buildGrid(seqBoardDiv, "רצף המהלכים לעיון");
+      const seqNote = document.createElement("p");
+      seqNote.className = "pilot-move-note";
+
+      function renderSeqStep(idx) {
+        const step = content.revealMoveSequence[idx];
+        const boardMap = window.ChessTutorBoard.parseFenBoard(step.fen);
+        window.ChessTutorBoard.renderPieces(seqSquares, boardMap);
+        seqNote.textContent = "המהלך: " + step.san;
+      }
+
+      const seqPager = buildPager(
+        content.revealMoveSequence.map(function (s) { return s.san; }),
+        { onCardChange: renderSeqStep }
+      );
+      seqPager.setSpeak(function () {}); // no bishop speech for this inline sub-board
+      seqWrap.appendChild(seqBoardWrap);
+      seqWrap.appendChild(seqNote);
+      seqWrap.appendChild(seqPager);
+      built.panel.appendChild(seqWrap);
+    }
+
     const actions = lessonActions();
 
     const retryBtn = document.createElement("button");
@@ -2404,6 +2472,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (content.revealDiagonal) {
         B.drawArrow(built.boardDiv, squares, content.revealDiagonal.from, content.revealDiagonal.to);
       }
+      // WP18 item 5: "show both arrows at once" (the fork double-
+      // attack's own two targets) -- each after the first drawn with
+      // keepExisting so it adds to, rather than replaces, the one(s)
+      // already there.
+      if (content.revealDiagonals) {
+        content.revealDiagonals.forEach(function (diag, i) {
+          B.drawArrow(built.boardDiv, squares, diag.from, diag.to, i > 0 || Boolean(content.revealDiagonal));
+        });
+      }
       // WP14 items 15-16: the blue control mark alongside the arrow.
       if (content.revealControlSquare) {
         const btn = B.squareButton(squares, content.revealControlSquare);
@@ -2507,6 +2584,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         gameOver = true;
         taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
         content.revealDiagonal = body.revealDiagonal || null;
+        content.revealDiagonals = body.revealDiagonals || null;
         content.revealControlSquare = body.revealControlSquare || null;
         drawRevealDiagonal();
         // The first success render enables Continue immediately; the

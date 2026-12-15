@@ -161,12 +161,66 @@ function nearMissMessageHe(fen, config) {
   return config.no_check_message_he || "זה מהלך חוקי, אבל הוא אינו נותן שח ומט. עיינו בלוח ונסו שוב.";
 }
 
+// WP18 item 6: true if `result` (an applyMove result that just
+// delivered checkmate) is the "kiss of death" pattern -- a queen
+// landing adjacent to the enemy king. Mirrors
+// app/curriculum_runner.py's `_is_kiss_of_death_mate` exactly
+// (including its own "adjacent + checkmate already implies
+// protected" reasoning for a lone king vs. king+queen ending).
+function isKissOfDeathMate(result) {
+  if (result.piece !== "Q") return false;
+  const enemyColor = result.color === "white" ? "black" : "white";
+  const kingSq = ce.kingSquare(result.fen, enemyColor);
+  if (!kingSq) return false;
+  const toFile = result.to.charCodeAt(0);
+  const toRank = parseInt(result.to[1], 10);
+  const kingFile = kingSq.charCodeAt(0);
+  const kingRank = parseInt(kingSq[1], 10);
+  return Math.abs(toFile - kingFile) <= 1 && Math.abs(toRank - kingRank) <= 1;
+}
+
+// WP18: the king's and rook's own arrows for a castling aid page --
+// mirrors app/curriculum_runner.py's `_castling_arrows` exactly.
+function castlingArrows(config) {
+  const kingMove = config.kind === "play_task" ? config.accept.moves[0] : config.last_move;
+  const kingFrom = kingMove.from;
+  const kingTo = kingMove.to;
+  const rank = kingFrom[1];
+  const queenside = kingTo[0] === "c";
+  const rookFrom = (queenside ? "a" : "h") + rank;
+  const rookTo = (queenside ? "d" : "f") + rank;
+  return [{ from: kingFrom, to: kingTo }, { from: rookFrom, to: rookTo }];
+}
+
+// WP18: "allow inspecting the two captures in sequence" -- applies
+// each of `moves` in turn starting from `fen`, mirrors
+// app/curriculum_runner.py's `_reveal_move_sequence` exactly.
+function revealMoveSequence(fen, moves) {
+  const out = [];
+  let stepFen = fen;
+  for (const move of moves) {
+    const result = ce.applyMove(stepFen, move.from, move.to, move.promotion || null);
+    out.push({ fen: result.fen, san: result.san, explanationHe: ne.explainMove(result) });
+    stepFen = result.fen;
+  }
+  return out;
+}
+
 const ATTACKER_PIECE_HE = { K: "המלך", Q: "המלכה", R: "הצריח", B: "הרץ", N: "הפרש", P: "הרגלי" };
 
 function terminalMessageHe(config, terminal, fen, piece, square, attacker = null, fromSquare = null) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
   if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
+  // WP18: the fork/skewer/pin teaching and defense accept types' own
+  // near-miss reasons -- mirrors app/curriculum_runner.py's identical
+  // plain "config field" branches exactly.
+  if (terminal === "no_fork") return config.no_fork_message_he;
+  if (terminal === "fork_still_possible") return config.fork_still_possible_message_he;
+  if (terminal === "no_skewer") return config.no_skewer_message_he;
+  if (terminal === "skewer_still_possible") return config.skewer_still_possible_message_he;
+  if (terminal === "no_pin") return config.no_pin_message_he;
+  if (terminal === "still_pinned") return config.still_pinned_message_he;
   // WP13: dual-predicate / safe-square tasks -- mirrors
   // app/curriculum_runner.py's identically-named branches exactly.
   if (terminal === "not_developed") return config.not_developed_message_he;
@@ -280,6 +334,39 @@ function aidContent(aidId) {
   // before the by-id chain below, which assumes a Chapter-1-only id.
   if (aid.kind === "bullets") {
     return { kind: "bullets", bulletsHe };
+  }
+  // WP18 items 3/5: a two-(or-more)-page arrow-paged pager -- mirrors
+  // app/curriculum_runner.py's identically-named "board_pager" branch
+  // exactly (show_result/card_index/derive_arrows all included).
+  if (aid.kind === "board_pager") {
+    const pages = aid.pages.map((page) => {
+      const source = cur.STEPS[page.source_step];
+      let boardFen, lastMove;
+      if (source.kind === "play_task") {
+        if (page.show_result) {
+          const move = source.accept.moves[0];
+          const result = ce.applyMove(seededPlayFen(source), move.from, move.to);
+          boardFen = result.fen;
+          lastMove = { from: move.from, to: move.to };
+        } else {
+          boardFen = seededPlayFen(source);
+          lastMove = preMovesLastMove(source);
+        }
+      } else if (page.card_index !== undefined && page.card_index !== null) {
+        const key = String(page.card_index);
+        boardFen = (source.card_board_fens || {})[key] || source.board_fen;
+        lastMove = (source.card_last_moves || {})[key] || source.last_move || null;
+      } else {
+        boardFen = source.board_fen;
+        lastMove = source.last_move || null;
+      }
+      const entry = { boardFen, lastMove, nameHe: page.name_he, bulletsHe: page.bullets_he || null };
+      if (aid.derive_arrows === "castle") {
+        entry.arrows = castlingArrows(source);
+      }
+      return entry;
+    });
+    return { kind: "board_pager", pages };
   }
   const config = cur.STEPS[aid.unlock_step];
   if (aidId === "mate") {
@@ -655,6 +742,12 @@ export function buildBootstrap() {
         // instead marks a fixed square pair (e.g. the bishop's own
         // diagonal to f1) -- shown only once this review is reached.
         revealDiagonal: config.reveal_diagonal || null,
+        // WP18: a small forward-only sub-pager over several moves
+        // applied in sequence from this step's own `fen` -- withheld
+        // until feedback, same as every other reveal field here.
+        revealMoveSequence: config.reveal_move_sequence
+          ? revealMoveSequence(config.fen, config.reveal_move_sequence)
+          : null,
         // WP14 items 5-6: two independent predictions never play the
         // corrective cue -- see curriculum.js's renderFeedback.
         neutralFeedback: Boolean(config.neutral_feedback),
@@ -675,6 +768,8 @@ export function buildBootstrap() {
       successMessageHe: completed ? playState.success_message_he || config.success_message_he : null,
       // WP12 #2: see app/curriculum_runner.py's identical field.
       revealDiagonal: completed ? config.reveal_diagonal || null : null,
+      // WP18 item 5: see app/curriculum_runner.py's identical plural field.
+      revealDiagonals: completed ? config.reveal_diagonals || null : null,
       // WP14 items 15-16: see app/curriculum_runner.py's identical field.
       revealControlSquare: completed ? config.reveal_control_square || null : null,
       terminal,
@@ -1072,10 +1167,17 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   let developAttackTarget = null; // WP16 item 4.3: see the "develop_and_attack" branch below.
   let protectDefenseKind = null; // WP17: see the "protect_piece" branch below.
   let terminalSquareOverride = null; // WP17: see the "protect_piece" branch below.
+  let matePatternKind = null; // WP18 item 6: see the "checkmate" branch below.
 
   if (accept.type === "checkmate") {
     if (result.checkmate) {
       completed = true;
+      // WP18 item 6: only computed for a step that actually
+      // distinguishes the pattern (free play against a local reply
+      // can end in any genuine mate, not just the one asked for).
+      if (config.mate_pattern_success_message_he) {
+        matePatternKind = isKissOfDeathMate(result) ? "kiss" : "other";
+      }
     } else if (result.stalemate) {
       terminalReason = "stalemate";
     } else if (config.opponent_reply) {
@@ -1182,6 +1284,102 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         protectDefenseKind = "move";
       }
     }
+  } else if (accept.type === "fork") {
+    // WP18 מזלג: mirrors app/curriculum_runner.py's identically-named
+    // branch exactly -- a genuine fork is landing on a square that
+    // attacks two or more different enemy, non-king pieces at once.
+    const enemyTargets = ce
+      .controlSet(newFen, toSq)
+      .filter((c) => c.occupant && !c.protected && c.occupant.type !== "K");
+    if (enemyTargets.length >= 2) {
+      completed = true;
+    } else {
+      terminalReason = "no_fork";
+    }
+  } else if (accept.type === "prevent_fork") {
+    // WP18 מזלג הגנה: mirrors app/curriculum_runner.py's identically-
+    // named branch exactly -- checks every legal destination the
+    // named enemy knight still has; prevented unless one of them
+    // still forks two (possibly-evacuated) targets and that landing
+    // square isn't itself now defended by the learner's own side.
+    const knightSquare = accept.knight_square;
+    const targetHomes = accept.target_squares;
+    const currentTargets = targetHomes.map((t) => (fromSq === t ? toSq : t));
+    const knightPiece = ce.pieceAt(newFen, knightSquare);
+    let stillForks = false;
+    if (knightPiece) {
+      for (const dest of ce.legalDestinations(newFen, knightSquare)) {
+        const destSq = dest.square;
+        const hits = currentTargets.filter((t) => ce.controlsSquare(newFen, knightSquare, t, destSq)).length;
+        if (hits >= 2 && !ce.anyEnemyControls(newFen, knightPiece.color, destSq)) {
+          stillForks = true;
+          break;
+        }
+      }
+    }
+    if (stillForks) {
+      terminalReason = "fork_still_possible";
+    } else {
+      completed = true;
+    }
+  } else if (accept.type === "skewer") {
+    // WP18 שיפוד: mirrors app/curriculum_runner.py's identically-named
+    // branch exactly -- a genuine skewer is a move that gives check
+    // and has a further piece immediately behind the checked king on
+    // the same line (ce.pieceBeyond already accounts for the king
+    // itself as the blocker).
+    const enemyColor = result.color === "white" ? "black" : "white";
+    const enemyKingSq = ce.kingSquare(newFen, enemyColor);
+    const beyond = result.check && enemyKingSq ? ce.pieceBeyond(newFen, toSq, enemyKingSq) : null;
+    if (beyond !== null) {
+      completed = true;
+    } else {
+      terminalReason = "no_skewer";
+    }
+  } else if (accept.type === "prevent_skewer") {
+    // WP18 שיפוד הגנה: mirrors app/curriculum_runner.py's identically-
+    // named branch exactly -- simulates every legal move the named
+    // attacking line piece still has; prevented unless one of them
+    // still gives check with a further piece exposed behind the king.
+    const attackerSquare = accept.attacker_square;
+    const attackerPiece = ce.pieceAt(newFen, attackerSquare);
+    let stillSkewers = false;
+    if (attackerPiece) {
+      const defenderColor = attackerPiece.color === "white" ? "black" : "white";
+      const kingSq = ce.kingSquare(newFen, defenderColor);
+      if (kingSq) {
+        for (const dest of ce.legalDestinations(newFen, attackerSquare)) {
+          const destSq = dest.square;
+          const hypo = ce.applyMove(newFen, attackerSquare, destSq);
+          if (hypo.check && ce.pieceBeyond(hypo.fen, destSq, kingSq)) {
+            stillSkewers = true;
+            break;
+          }
+        }
+      }
+    }
+    if (stillSkewers) {
+      terminalReason = "skewer_still_possible";
+    } else {
+      completed = true;
+    }
+  } else if (accept.type === "pin") {
+    // WP18 ריתוק: mirrors app/curriculum_runner.py's identically-named
+    // branch exactly.
+    if (ce.isPinned(newFen, accept.target_square)) {
+      completed = true;
+    } else {
+      terminalReason = "no_pin";
+    }
+  } else if (accept.type === "unpin") {
+    // WP18 ריתוק הגנה: mirrors app/curriculum_runner.py's identically-
+    // named branch exactly (the pinned piece itself has zero legal
+    // moves by definition, so it is never the one that moves).
+    if (ce.isPinned(newFen, accept.pinned_square)) {
+      terminalReason = "still_pinned";
+    } else {
+      completed = true;
+    }
   } else {
     completed = true;
     // WP13: a matched "exact" move's own per-move override takes
@@ -1269,6 +1467,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       // WP17: a "protect_piece" success names which of the three
       // defense methods was actually used.
       (config.protect_success_message_he || {})[protectDefenseKind] ||
+      // WP18 item 6: a "checkmate" success names whether the mate was
+      // the kiss-of-death pattern or some other genuine mate.
+      (config.mate_pattern_success_message_he || {})[matePatternKind] ||
       config.success_message_he
     : null;
   state.phase = {
@@ -1293,6 +1494,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     successMessageHe,
     // WP12 #2: see build_bootstrap's identical field.
     revealDiagonal: completed ? config.reveal_diagonal || null : null,
+    // WP18 item 5: see build_bootstrap's identical plural field.
+    revealDiagonals: completed ? config.reveal_diagonals || null : null,
     // WP14 items 15-16: see build_bootstrap's identical field.
     revealControlSquare: completed ? config.reveal_control_square || null : null,
     // WP14 items 17-19: a purely transient playback detail -- never

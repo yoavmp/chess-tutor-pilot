@@ -206,6 +206,94 @@ export function legalCapturers(fen, targetSquare) {
   return out;
 }
 
+// WP18: true if the piece on `square` is absolutely pinned to its own
+// king -- matches app/chess_engine.py's `is_pinned` (a thin wrapper
+// over python-chess's own `Board.is_pinned`). chess.js has no direct
+// equivalent, so this computes it the same way: removing the piece on
+// a scratch board and checking whether the king becomes newly
+// attacked by the opponent, which is exactly what an absolute pin
+// means for every fixture this app ever authors (no pre-existing
+// check on the board).
+export function isPinned(fen, square) {
+  let chess;
+  try {
+    chess = board(fen);
+  } catch {
+    return false;
+  }
+  const piece = chess.get(square);
+  if (!piece) return false;
+  const kingSq = kingSquare(fen, piece.color === "w" ? "white" : "black");
+  if (!kingSq || kingSq === square) return false;
+  const scratch = new Chess(fen, { skipValidation: true });
+  scratch.remove(square);
+  const enemyColor = piece.color === "w" ? "b" : "w";
+  return scratch.attackers(kingSq, enemyColor).length > 0;
+}
+
+function signOf(n) {
+  return n > 0 ? 1 : n < 0 ? -1 : 0;
+}
+
+function fileIndex(square) {
+  return "abcdefgh".indexOf(square[0]);
+}
+
+function rankIndex(square) {
+  return parseInt(square[1], 10) - 1;
+}
+
+function squareFromIndices(file, rank) {
+  return "abcdefgh"[file] + (rank + 1);
+}
+
+// WP18: the first occupant strictly beyond `throughSquare`, along the
+// straight line from `attackerSquare` through it -- matches
+// app/chess_engine.py's `piece_beyond` exactly (same "remove the
+// blocker on a scratch board, see what newly comes into view, walk
+// outward from throughSquare in that same direction" algorithm, since
+// chess.js has no built-in x-ray/skewer query either). Used by the
+// "skewer"/"prevent_skewer" accept types.
+export function pieceBeyond(fen, attackerSquare, throughSquare) {
+  let chess;
+  try {
+    chess = board(fen);
+  } catch {
+    return null;
+  }
+  const attackerPiece = chess.get(attackerSquare);
+  const throughPiece = chess.get(throughSquare);
+  if (!attackerPiece || !throughPiece) return null;
+
+  const oldAttacks = new Set(controlSet(fen, attackerSquare).map((c) => c.square));
+  if (!oldAttacks.has(throughSquare)) return null;
+
+  const scratch = new Chess(fen, { skipValidation: true });
+  scratch.remove(throughSquare);
+  const newAttacks = new Set();
+  for (const sq of ALL_SQUARES_LIST) {
+    if (oldAttacks.has(sq)) continue;
+    if (scratch.attackers(sq, attackerPiece.color).includes(attackerSquare)) newAttacks.add(sq);
+  }
+
+  const df = signOf(fileIndex(throughSquare) - fileIndex(attackerSquare));
+  const dr = signOf(rankIndex(throughSquare) - rankIndex(attackerSquare));
+  let f = fileIndex(throughSquare) + df;
+  let r = rankIndex(throughSquare) + dr;
+  while (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+    const sq = squareFromIndices(f, r);
+    if (newAttacks.has(sq)) {
+      const occupant = chess.get(sq);
+      if (occupant) {
+        return { square: sq, piece: occupant.type.toUpperCase(), color: occupant.color === "w" ? "white" : "black" };
+      }
+    }
+    f += df;
+    r += dr;
+  }
+  return null;
+}
+
 export function applyMove(fen, fromSquare, toSquare, promotion = null) {
   const chess = board(fen);
 

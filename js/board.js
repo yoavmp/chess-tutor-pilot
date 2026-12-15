@@ -750,8 +750,13 @@ window.ChessTutorBoard = (function () {
   // prefers-reduced-motion by construction -- only the *timing* of
   // when it appears (the caller's own pause before calling this) is
   // ever motion-sensitive, not the mark itself.
-  function drawArrow(container, squares, fromSquare, toSquare) {
-    clearArrow(container);
+  function drawArrow(container, squares, fromSquare, toSquare, keepExisting) {
+    // WP18 item 5: a castling aid page needs the king's *and* the
+    // rook's own arrows visible at once -- `keepExisting` (default
+    // false, every pre-existing call site unaffected) skips the
+    // clear, so a second call adds a second arrow instead of
+    // replacing the first.
+    if (!keepExisting) clearArrow(container);
     const fromBtn = squareButton(squares, fromSquare);
     const toBtn = squareButton(squares, toSquare);
     if (!fromBtn || !toBtn) return;
