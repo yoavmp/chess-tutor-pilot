@@ -270,12 +270,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const ringBtn = B.squareButton(squares, page.captureRingSquare);
       if (ringBtn) B.addCue(ringBtn, "cue-ring");
     }
-    // WP18 item 5: a castling pager page's own king/rook arrows,
-    // already derived server-side (curriculum_runner.js's
-    // castlingArrows) from the real move rather than hand-listed here.
+    // WP18 item 5 (fixed by WP19 #8/#42): the castling pager page's own
+    // king arrow, derived from curriculum_runner.js's castlingArrows.
+    // `drawArrow` measures each square's live layout box
+    // (getBoundingClientRect) to position the SVG -- `wrap`/`boardDiv`
+    // are still detached from the document at this point (the caller
+    // appends the value this function *returns*), so every square's
+    // rect was zero and the arrow rendered as an invisible zero-length
+    // line. Deferred one frame, by which point the caller's append has
+    // already happened and layout has run. Mirrors
+    // app/static/js/curriculum.js's identical fix exactly.
     if (page.arrows) {
-      page.arrows.forEach(function (arrow, i) {
-        B.drawArrow(boardDiv, squares, arrow.from, arrow.to, i > 0);
+      requestAnimationFrame(function () {
+        page.arrows.forEach(function (arrow, i) {
+          B.drawArrow(boardDiv, squares, arrow.from, arrow.to, i > 0);
+        });
       });
     }
     return wrap;
