@@ -256,14 +256,30 @@
   z-index: 3;
 }
 
-.board-arrow-line {
-  stroke: var(--ring);
-  stroke-width: 4;
+/* WP20 §D: one filled polygon (shaft + head together), sized in
+   board-relative units by board.js's own `drawArrow` -- mirrors
+   app/static/css/board.css exactly. */
+.board-arrow-shape {
+  fill: var(--ring);
   opacity: 0.85;
 }
 
-.board-arrow-point {
-  fill: var(--ring);
+/* WP20 §D: thin red outline circles around one or more occupied
+   squares -- its own overlay, independent of .board-arrow-overlay.
+   Radius and stroke width are set inline per circle (board.js's own
+   `drawCircles`). */
+.board-circle-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.board-ring-shape {
+  fill: none;
+  stroke: var(--ring);
   opacity: 0.85;
 }
 

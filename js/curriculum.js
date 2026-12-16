@@ -280,11 +280,20 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // line. Deferred one frame, by which point the caller's append has
     // already happened and layout has run. Mirrors
     // app/static/js/curriculum.js's identical fix exactly.
-    if (page.arrows) {
+    // WP20 §D: a page can also hand-list red outline circles around
+    // one or more occupied squares (`page.circles`), drawn in the
+    // same deferred frame as the arrow(s) above. Mirrors
+    // app/static/js/curriculum.js exactly.
+    if (page.arrows || page.circles) {
       requestAnimationFrame(function () {
-        page.arrows.forEach(function (arrow, i) {
-          B.drawArrow(boardDiv, squares, arrow.from, arrow.to, i > 0);
-        });
+        if (page.arrows) {
+          page.arrows.forEach(function (arrow, i) {
+            B.drawArrow(boardDiv, squares, arrow.from, arrow.to, i > 0);
+          });
+        }
+        if (page.circles) {
+          B.drawCircles(boardDiv, squares, page.circles);
+        }
       });
     }
     return wrap;

@@ -756,6 +756,50 @@ window.ChessTutorBoard = (function () {
   // prefers-reduced-motion by construction -- only the *timing* of
   // when it appears (the caller's own pause before calling this) is
   // ever motion-sensitive, not the mark itself.
+  // WP20 §D: the shaft and head are one filled polygon, built in a
+  // board-relative coordinate system (every length scaled from the
+  // square's own measured size) rather than a fixed-pixel SVG
+  // `<marker>` -- a marker's own width/height are independent of the
+  // line it decorates, so the same arrow looked right on one board
+  // size and wrong (oversized or tiny) on another (e.g. a tiny עזרים
+  // miniature vs. the main lesson board). Measuring each square fresh
+  // on every call, the same way the old marker-based version already
+  // measured `fromRect`/`toRect`, means every board instance -- main
+  // or miniature -- still gets its own correctly-scaled arrow with no
+  // extra plumbing. Mirrors app/static/js/board.js exactly.
+  const ARROW_SHAFT_RATIO = 0.055;
+  const ARROW_HEAD_LENGTH_RATIO = 0.24;
+  const ARROW_HEAD_WIDTH_RATIO = 0.21;
+  const RING_RADIUS_RATIO = 0.45;
+  const RING_STROKE_RATIO = 0.05;
+
+  function _arrowPolygonPoints(x1, y1, x2, y2, square) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy);
+    if (length < 1) return null;
+    const ux = dx / length;
+    const uy = dy / length;
+    const px = -uy; // perpendicular unit vector
+    const py = ux;
+    const shaftHalf = (square * ARROW_SHAFT_RATIO) / 2;
+    const headLength = Math.min(square * ARROW_HEAD_LENGTH_RATIO, length);
+    const headHalf = (square * ARROW_HEAD_WIDTH_RATIO) / 2;
+    const shaftEndX = x2 - ux * headLength;
+    const shaftEndY = y2 - uy * headLength;
+    const pt = function (x, y, ox, oy) {
+      return (x + ox) + "," + (y + oy);
+    };
+    return [
+      pt(x1, y1, px * shaftHalf, py * shaftHalf),
+      pt(shaftEndX, shaftEndY, px * shaftHalf, py * shaftHalf),
+      pt(shaftEndX, shaftEndY, px * headHalf, py * headHalf),
+      pt(x2, y2, 0, 0),
+      pt(shaftEndX, shaftEndY, -px * headHalf, -py * headHalf),
+      pt(shaftEndX, shaftEndY, -px * shaftHalf, -py * shaftHalf),
+    ].join(" ");
+  }
+
   function drawArrow(container, squares, fromSquare, toSquare, keepExisting) {
     // WP18 item 5: a castling aid page needs the king's *and* the
     // rook's own arrows visible at once -- `keepExisting` (default
@@ -771,28 +815,65 @@ window.ChessTutorBoard = (function () {
     const containerRect = container.getBoundingClientRect();
     const fromRect = fromBtn.getBoundingClientRect();
     const toRect = toBtn.getBoundingClientRect();
+    const square = fromRect.width;
     const x1 = fromRect.left + fromRect.width / 2 - containerRect.left;
     const y1 = fromRect.top + fromRect.height / 2 - containerRect.top;
     const x2 = toRect.left + toRect.width / 2 - containerRect.left;
     const y2 = toRect.top + toRect.height / 2 - containerRect.top;
+    const points = _arrowPolygonPoints(x1, y1, x2, y2, square);
+    if (!points) return; // zero-length: nothing to draw, not an invisible shape
 
     const svg = document.createElementNS(svgNS, "svg");
     svg.setAttribute("class", "board-arrow-overlay");
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("viewBox", "0 0 " + containerRect.width + " " + containerRect.height);
-
-    const markerId = "board-arrow-head-" + nextInstanceId++;
-    svg.innerHTML =
-      '<defs><marker id="' + markerId + '" markerWidth="8" markerHeight="8" refX="4" refY="4" ' +
-      'orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 Z" class="board-arrow-point"/></marker></defs>' +
-      '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" class="board-arrow-line" ' +
-      'marker-end="url(#' + markerId + ')"/>';
+    svg.innerHTML = '<polygon points="' + points + '" class="board-arrow-shape"/>';
     container.appendChild(svg);
     return svg;
   }
 
   function clearArrow(container) {
     container.querySelectorAll(".board-arrow-overlay").forEach(function (el) {
+      el.remove();
+    });
+  }
+
+  // WP20 §D: thin red outline circles centered on one or more
+  // occupied squares -- same board-relative measurement as
+  // `drawArrow` above, its own overlay class so a page can show both
+  // at once without either clearing the other. Mirrors
+  // app/static/js/board.js exactly.
+  function drawCircles(container, squares, squareList, keepExisting) {
+    if (!keepExisting) clearCircles(container);
+    if (!squareList || !squareList.length) return;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const containerRect = container.getBoundingClientRect();
+    let markup = "";
+    squareList.forEach(function (sq) {
+      const btn = squareButton(squares, sq);
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const square = rect.width;
+      const cx = rect.left + rect.width / 2 - containerRect.left;
+      const cy = rect.top + rect.height / 2 - containerRect.top;
+      const radius = square * RING_RADIUS_RATIO;
+      const strokeWidth = square * RING_STROKE_RATIO;
+      markup +=
+        '<circle cx="' + cx + '" cy="' + cy + '" r="' + radius + '" class="board-ring-shape" ' +
+        'style="stroke-width:' + strokeWidth + 'px"/>';
+    });
+    if (!markup) return;
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "board-circle-overlay");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 " + containerRect.width + " " + containerRect.height);
+    svg.innerHTML = markup;
+    container.appendChild(svg);
+    return svg;
+  }
+
+  function clearCircles(container) {
+    container.querySelectorAll(".board-circle-overlay").forEach(function (el) {
       el.remove();
     });
   }
@@ -829,6 +910,8 @@ window.ChessTutorBoard = (function () {
     postJson: postJson,
     drawArrow: drawArrow,
     clearArrow: clearArrow,
+    drawCircles: drawCircles,
+    clearCircles: clearCircles,
     pieceImageUrl: pieceImageUrl,
   };
 })();

@@ -247,11 +247,14 @@ function terminalMessageHe(config, terminal, fen, piece, square, attacker = null
   // near-miss reasons -- mirrors app/curriculum_runner.py's identical
   // plain "config field" branches exactly.
   if (terminal === "no_fork") return config.no_fork_message_he;
-  if (terminal === "fork_still_possible") return config.fork_still_possible_message_he;
-  if (terminal === "queen_hangs" || terminal === "rook_hangs") {
-    // WP19 #22-24: mirrors app/curriculum_runner.py's identical
-    // branch exactly -- same template mechanism as "unsafe_square".
-    const templateKey = terminal === "rook_hangs" ? "rook_hangs_message_he_template" : "queen_hangs_message_he_template";
+  if (terminal === "queen_hangs" || terminal === "rook_hangs" || terminal === "fork_still_possible") {
+    // WP19 #22-24 (generalized by WP20 §A.1): mirrors
+    // app/curriculum_runner.py's identical branch exactly -- same
+    // template mechanism as "unsafe_square". "fork_still_possible"
+    // joins this branch so the message can name whichever knight/
+    // landing square the grading loop actually found, instead of a
+    // single fixed string.
+    const templateKey = terminal + "_message_he_template";
     const template = config[templateKey];
     if (template && square && attacker) {
       return template
@@ -263,6 +266,22 @@ function terminalMessageHe(config, terminal, fen, piece, square, attacker = null
   }
   if (terminal === "no_skewer") return config.no_skewer_message_he;
   if (terminal === "skewer_still_possible") return config.skewer_still_possible_message_he;
+  if (terminal === "skewer_hangs_still_possible" || terminal === "skewer_hangs_prevented") {
+    // WP20 §B.3/4: mirrors app/curriculum_runner.py's identical
+    // branch exactly -- `piece` here is the piece the learner just
+    // moved (the one now hanging), supplying `victim_he`, while
+    // `attacker` (the real capturer) supplies `attacker_he`.
+    const templateKey = terminal === "skewer_hangs_still_possible"
+      ? "skewer_persists_hangs_message_he_template"
+      : "skewer_prevented_hangs_message_he_template";
+    const template = config[templateKey];
+    if (template && attacker && piece) {
+      return template
+        .replace("{attacker_he}", ATTACKER_PIECE_HE[attacker.piece] || attacker.piece)
+        .replace("{victim_he}", ATTACKER_PIECE_HE[piece] || piece);
+    }
+    return null;
+  }
   if (terminal === "no_pin") return config.no_pin_message_he;
   if (terminal === "still_pinned") return config.still_pinned_message_he;
   // WP13: dual-predicate / safe-square tasks -- mirrors
@@ -433,6 +452,15 @@ function aidContent(aidId) {
       const entry = { boardFen, lastMove, nameHe: page.name_he, bulletsHe: page.bullets_he || null };
       if (aid.derive_arrows === "castle") {
         entry.arrows = castlingArrows(source);
+      }
+      // WP20 §D: a page can hand-list its own one arrow and/or red
+      // outline circles directly -- mirrors
+      // app/curriculum_runner.py's identical comment exactly.
+      if (page.arrow) {
+        entry.arrows = [page.arrow];
+      }
+      if (page.circles) {
+        entry.circles = page.circles;
       }
       return entry;
     });
@@ -1401,6 +1429,15 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       terminalSquareOverride = hanging.square;
     } else {
       let stillForks = false;
+      // WP20 §A.1: unlike Python, a JS `for...of` loop variable is
+      // block-scoped to each iteration, not left bound after a
+      // `break` -- `forkKnightSquare`/`forkDestSq` are declared
+      // outside both loops so the winning values survive to the
+      // `if (stillForks)` branch below, which names them in the
+      // message (mirrors app/curriculum_runner.py's own
+      // `knight_square`/`dest_sq`, which *do* survive their `break`s).
+      let forkKnightSquare = null;
+      let forkDestSq = null;
       for (const knightSquare of knightSquares) {
         const knightPiece = ce.pieceAt(newFen, knightSquare);
         if (!knightPiece) continue;
@@ -1409,6 +1446,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
           const hits = currentTargets.filter((t) => ce.controlsSquare(newFen, knightSquare, t, destSq)).length;
           if (hits >= 2 && !ce.anyEnemyControls(newFen, knightPiece.color, destSq)) {
             stillForks = true;
+            forkKnightSquare = knightSquare;
+            forkDestSq = destSq;
             break;
           }
         }
@@ -1416,6 +1455,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       }
       if (stillForks) {
         terminalReason = "fork_still_possible";
+        terminalAttacker = { piece: "N", square: forkKnightSquare };
+        terminalSquareOverride = forkDestSq;
       } else {
         completed = true;
       }
@@ -1456,7 +1497,16 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         }
       }
     }
-    if (stillSkewers) {
+    // WP20 §B.3/4: mirrors app/curriculum_runner.py's identical
+    // comment exactly -- "check legal captures before awarding
+    // success for breaking alignment," checked regardless of
+    // `stillSkewers` (a move can hang *and* leave the skewer fully
+    // live at once -- §B.3's …Qd2).
+    const hangCapturers = ce.legalCapturers(newFen, toSq);
+    if (hangCapturers.length) {
+      terminalAttacker = hangCapturers[0];
+      terminalReason = stillSkewers ? "skewer_hangs_still_possible" : "skewer_hangs_prevented";
+    } else if (stillSkewers) {
       terminalReason = "skewer_still_possible";
     } else {
       completed = true;
@@ -1559,6 +1609,11 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   // the branch-specific text.
   const successMessageHe = completed
     ? (matchedMove && matchedMove.success_message_he) ||
+      // WP20 §A.2-5: a "prevent_fork" success whose own exact from+to
+      // pair names a more specific explanation takes priority over
+      // the step's generic success text -- mirrors
+      // app/curriculum_runner.py's identical comment exactly.
+      (config.success_message_he_by_move || {})[fromSq + toSq] ||
       // WP16 item 4.3: a "develop_and_attack" move that matched one of
       // several target squares can name the actual piece it attacked.
       (config.target_success_message_he || {})[developAttackTarget] ||
