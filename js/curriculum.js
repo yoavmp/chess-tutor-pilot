@@ -1649,7 +1649,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const seqBoardDiv = document.createElement("div");
       seqBoardDiv.className = "chess-board aids-board";
       seqBoardWrap.appendChild(seqBoardDiv);
-      const seqSquares = window.ChessTutorBoard.buildGrid(seqBoardDiv, "רצף המהלכים לעיון");
+      // WP19 #15: Black at bottom, like the main board for this
+      // subchapter, and (these miniatures only) no coordinate labels.
+      const seqSquares = window.ChessTutorBoard.buildGrid(seqBoardDiv, "רצף המהלכים לעיון", orientation, true);
       const seqNote = document.createElement("p");
       seqNote.className = "pilot-move-note";
 
@@ -1892,14 +1894,19 @@ import { postLesson as localPostLesson } from "./local_api.js";
     root.appendChild(built.layout);
     built.refitBoard();
 
+    const B = window.ChessTutorBoard;
+    let boardSquares = null;
     if (content.boardFen) {
-      const B = window.ChessTutorBoard;
-      const boardSquares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+      boardSquares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
       B.renderPieces(boardSquares, B.parseFenBoard(content.boardFen));
       (content.highlightSquares || []).forEach(function (sq) {
         const btn = B.squareButton(boardSquares, sq);
         if (btn) B.addCue(btn, "cue-highlight");
       });
+      // WP19 #36/37: shown only once answered -- reload/resume path.
+      if (content.revealDiagonal) {
+        B.drawArrow(built.boardDiv, boardSquares, content.revealDiagonal.from, content.revealDiagonal.to);
+      }
     }
 
     // WP14 items 12-13: the question lives in the bishop bubble,
@@ -1960,6 +1967,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
           feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.feedback_he || "");
           playSound(result.json.cue || (result.json.correct ? "success_chime" : "corrective"));
           markButtons();
+          // WP19 #36/37: shown only once answered -- live path.
+          if (result.json.reveal_diagonal && boardSquares) {
+            B.drawArrow(built.boardDiv, boardSquares, result.json.reveal_diagonal.from, result.json.reveal_diagonal.to);
+          }
           updateContinueVisibility();
         });
       });
@@ -1997,6 +2008,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const B = window.ChessTutorBoard;
     let fen = content.fen;
     let lastMove = content.lastMove || null;
+    // WP19 #17: the one fork-reveal arrow still relevant to the
+    // current turn -- null for every pre-existing guided_game step.
+    let revealDiagonal = content.revealDiagonal || null;
     let completed = !!content.completed;
     let viewed = !!content.viewed;
     let viewedSent = viewed;
@@ -2106,6 +2120,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
       paintLastMove();
       paintTargetSquares();
+      if (revealDiagonal) B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to);
     }
     render();
 
@@ -2141,6 +2156,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
       fen = body.learnerFen || body.fen;
       lastMove = { from: learnerFrom, to: learnerTo };
       render();
+      // WP19 #17: "After Nd5 display arrows toward Bb6 and Qf6" --
+      // shown immediately on the learner's own move, before the
+      // pause, alongside the generic last-move highlight.
+      (body.revealDiagonals || []).forEach(function (diag, i) {
+        B.drawArrow(built.boardDiv, squares, diag.from, diag.to, i > 0);
+      });
       const learnerDone = playSoundToEnd(learnerCue);
 
       if (!body.opponentMove) {
@@ -2154,8 +2175,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
       fen = body.fen;
       lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
       targetSquares = body.nextTargetSquares || [];
+      // WP19 #17: "Clear the obsolete arrow toward f6" -- a move can
+      // name the one reveal arrow that survives the reply, replacing
+      // the generic opponent-move arrow every other guided_game step
+      // still draws by default.
+      revealDiagonal = body.replyKeepDiagonal || null;
       render();
-      B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
+      if (!body.replyKeepDiagonal) {
+        B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
+      }
       const opponentDone = playSoundToEnd(pickMoveCue(body.opponentMove));
       return Promise.all([learnerDone, opponentDone]);
     }

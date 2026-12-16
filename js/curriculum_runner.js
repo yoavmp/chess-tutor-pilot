@@ -41,14 +41,20 @@ function nextStepAfter(step) {
   return cur.STEP_ORDER[idx + 1];
 }
 
-// WP11 #5: "1/5".."5/5" for the practice subchapter's five scored
-// items, distinct from any instruction-card pager -- null for every
-// other step (including cur_practice_done itself). Mirrors
-// app/curriculum.py's `practice_progress_of`.
+// WP11 #5 (extended by WP19 items 2/10 for the refresher block's own
+// "1/5".."5/5", a second disjoint list): "1/5".."5/5" for one of the
+// practice subchapter's seven scored items or one of the five
+// refresher items, distinct from any instruction-card pager -- null
+// for every other step. Mirrors app/curriculum.py's
+// `practice_progress_of` exactly (chapter 1's `cur` has no
+// REFRESHER_STEPS at all, so that check is simply never satisfied).
 function practiceProgressOf(step) {
-  const idx = cur.PRACTICE_STEPS.indexOf(step);
-  if (idx === -1) return null;
-  return { index: idx + 1, total: cur.PRACTICE_STEPS.length };
+  const practiceIdx = cur.PRACTICE_STEPS.indexOf(step);
+  if (practiceIdx !== -1) return { index: practiceIdx + 1, total: cur.PRACTICE_STEPS.length };
+  const refresherSteps = cur.REFRESHER_STEPS || [];
+  const refresherIdx = refresherSteps.indexOf(step);
+  if (refresherIdx !== -1) return { index: refresherIdx + 1, total: refresherSteps.length };
+  return null;
 }
 
 function reflectionBase(step) {
@@ -179,17 +185,42 @@ function isKissOfDeathMate(result) {
   return Math.abs(toFile - kingFile) <= 1 && Math.abs(toRank - kingRank) <= 1;
 }
 
-// WP18: the king's and rook's own arrows for a castling aid page --
-// mirrors app/curriculum_runner.py's `_castling_arrows` exactly.
+// WP19 #8: mirrors app/curriculum_runner.py's `_unmirror_square`/
+// `_unmirror_fen` exactly -- case-swap + rank-reflection is its own
+// inverse, so this one pair both mirrors and un-mirrors.
+function unmirrorSquare(square) {
+  return square[0] + String(9 - parseInt(square[1], 10));
+}
+
+function unmirrorFen(fen) {
+  const [board, turn, castling, ep, half, full] = fen.split(" ");
+  const rows = board
+    .split("/")
+    .reverse()
+    .map((row) =>
+      row
+        .split("")
+        .map((ch) => (/[a-zA-Z]/.test(ch) ? (ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase()) : ch))
+        .join("")
+    );
+  const newTurn = turn === "w" ? "b" : "w";
+  const newCastling =
+    castling === "-"
+      ? "-"
+      : castling
+          .split("")
+          .map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()))
+          .join("");
+  const newEp = ep === "-" ? "-" : unmirrorSquare(ep);
+  return `${rows.join("/")} ${newTurn} ${newCastling} ${newEp} ${half} ${full}`;
+}
+
+// WP19 #8: the king's own arrow alone (the rook arrow is dropped),
+// un-mirrored back to the canonical e1-side squares -- mirrors
+// app/curriculum_runner.py's `_castling_arrows` exactly.
 function castlingArrows(config) {
   const kingMove = config.kind === "play_task" ? config.accept.moves[0] : config.last_move;
-  const kingFrom = kingMove.from;
-  const kingTo = kingMove.to;
-  const rank = kingFrom[1];
-  const queenside = kingTo[0] === "c";
-  const rookFrom = (queenside ? "a" : "h") + rank;
-  const rookTo = (queenside ? "d" : "f") + rank;
-  return [{ from: kingFrom, to: kingTo }, { from: rookFrom, to: rookTo }];
+  return [{ from: unmirrorSquare(kingMove.from), to: unmirrorSquare(kingMove.to) }];
 }
 
 // WP18: "allow inspecting the two captures in sequence" -- applies
@@ -217,6 +248,19 @@ function terminalMessageHe(config, terminal, fen, piece, square, attacker = null
   // plain "config field" branches exactly.
   if (terminal === "no_fork") return config.no_fork_message_he;
   if (terminal === "fork_still_possible") return config.fork_still_possible_message_he;
+  if (terminal === "queen_hangs" || terminal === "rook_hangs") {
+    // WP19 #22-24: mirrors app/curriculum_runner.py's identical
+    // branch exactly -- same template mechanism as "unsafe_square".
+    const templateKey = terminal === "rook_hangs" ? "rook_hangs_message_he_template" : "queen_hangs_message_he_template";
+    const template = config[templateKey];
+    if (template && square && attacker) {
+      return template
+        .replace("{square}", square)
+        .replace("{attacker_he}", ATTACKER_PIECE_HE[attacker.piece] || attacker.piece)
+        .replace("{attacker_square}", attacker.square);
+    }
+    return config[templateKey.replace("_template", "")];
+  }
   if (terminal === "no_skewer") return config.no_skewer_message_he;
   if (terminal === "skewer_still_possible") return config.skewer_still_possible_message_he;
   if (terminal === "no_pin") return config.no_pin_message_he;
@@ -308,7 +352,19 @@ function deriveUnlockedAidIds(step, phase, storedUnlocked) {
   cur.AIDS.forEach((aid) => {
     if (unlocked.has(aid.id)) return;
     const unlockIdx = cur.STEP_ORDER.indexOf(aid.unlock_step);
-    if (unlockIdx < currentIdx || (unlockIdx === currentIdx && phase.viewed)) {
+    if (unlockIdx < currentIdx) {
+      unlocked.add(aid.id);
+      return;
+    }
+    if (unlockIdx !== currentIdx) return;
+    // WP19 #17: the fork aid's unlock step is now a guided_game with
+    // no pager of its own -- `unlock_turn_index` names the turn that
+    // must already be reached, instead of the generic `viewed` check
+    // every other (pager-based) aid still uses. Mirrors
+    // app/curriculum_runner.py's identical branch exactly.
+    if (aid.unlock_turn_index !== undefined && aid.unlock_turn_index !== null) {
+      if ((phase.guided || {}).turn_index >= aid.unlock_turn_index) unlocked.add(aid.id);
+    } else if (phase.viewed) {
       unlocked.add(aid.id);
     }
   });
@@ -342,7 +398,15 @@ function aidContent(aidId) {
     const pages = aid.pages.map((page) => {
       const source = cur.STEPS[page.source_step];
       let boardFen, lastMove;
-      if (source.kind === "play_task") {
+      if (source.kind === "guided_game") {
+        // WP19 #17: the fork-creation moment -- right after the first
+        // turn's own move, before the opponent's reply -- mirrors
+        // app/curriculum_runner.py's identical guided_game branch.
+        const firstAccept = source.turns[0].accept[0];
+        const result = ce.applyMove(source.fen, firstAccept.from, firstAccept.to);
+        boardFen = result.fen;
+        lastMove = { from: firstAccept.from, to: firstAccept.to };
+      } else if (source.kind === "play_task") {
         if (page.show_result) {
           const move = source.accept.moves[0];
           const result = ce.applyMove(seededPlayFen(source), move.from, move.to);
@@ -359,6 +423,12 @@ function aidContent(aidId) {
       } else {
         boardFen = source.board_fen;
         lastMove = source.last_move || null;
+      }
+      if (aid.derive_arrows === "castle") {
+        // WP19 #8: canonical White-at-bottom position, no last-move
+        // highlight -- mirrors app/curriculum_runner.py exactly.
+        boardFen = unmirrorFen(boardFen);
+        lastMove = null;
       }
       const entry = { boardFen, lastMove, nameHe: page.name_he, bulletsHe: page.bullets_he || null };
       if (aid.derive_arrows === "castle") {
@@ -827,6 +897,9 @@ export function buildBootstrap() {
       // was actually correct -- withheld until answered.
       acceptedOptionId: answered ? config.accepted : null,
       highlightSquares: config.highlight_squares || null,
+      // WP19 #36/37: shown only once answered -- mirrors
+      // app/curriculum_runner.py's identical field exactly.
+      revealDiagonal: answered ? config.reveal_diagonal || null : null,
     };
   } else if (kind === "guided_game") {
     const game = phase.guided || seedPhaseState(step).guided;
@@ -843,6 +916,10 @@ export function buildBootstrap() {
       // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
       targetSquares: currentTurn ? currentTurn.target_squares || null : null,
       lastMove: game.last_move || null,
+      // WP19 #17: the one fork-reveal arrow still relevant to the
+      // current turn -- persisted on `game` so a reload between turns
+      // still shows it. Mirrors app/curriculum_runner.py exactly.
+      revealDiagonal: game.reveal_diagonal || null,
       hintHe: turnIndex < hints.length ? hints[turnIndex] : null,
       run: typeof phase.run === "number" ? phase.run : 1,
       viewed: Boolean(phase.viewed),
@@ -1297,30 +1374,51 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       terminalReason = "no_fork";
     }
   } else if (accept.type === "prevent_fork") {
-    // WP18 מזלג הגנה: mirrors app/curriculum_runner.py's identically-
-    // named branch exactly -- checks every legal destination the
-    // named enemy knight still has; prevented unless one of them
-    // still forks two (possibly-evacuated) targets and that landing
-    // square isn't itself now defended by the learner's own side.
-    const knightSquare = accept.knight_square;
+    // WP18 מזלג הגנה (generalized by WP19 #22-24): mirrors
+    // app/curriculum_runner.py's identically-named branch exactly --
+    // (1) a move that drops the queen or rook to *any* legal capture
+    // is an immediate failure, checked before (2) simulating every
+    // legal destination of *every* named enemy knight; prevented
+    // unless one of them still forks two (possibly-evacuated) targets
+    // and that landing square isn't itself now defended by the
+    // learner's own side.
+    const knightSquares = accept.knight_squares || [accept.knight_square];
     const targetHomes = accept.target_squares;
+    const targetRoles = accept.target_roles || targetHomes.map(() => null);
     const currentTargets = targetHomes.map((t) => (fromSq === t ? toSq : t));
-    const knightPiece = ce.pieceAt(newFen, knightSquare);
-    let stillForks = false;
-    if (knightPiece) {
-      for (const dest of ce.legalDestinations(newFen, knightSquare)) {
-        const destSq = dest.square;
-        const hits = currentTargets.filter((t) => ce.controlsSquare(newFen, knightSquare, t, destSq)).length;
-        if (hits >= 2 && !ce.anyEnemyControls(newFen, knightPiece.color, destSq)) {
-          stillForks = true;
-          break;
-        }
+
+    let hanging = null;
+    for (let i = 0; i < currentTargets.length; i++) {
+      const capturers = ce.legalCapturers(newFen, currentTargets[i]);
+      if (capturers.length) {
+        hanging = { square: currentTargets[i], role: targetRoles[i], attacker: capturers[0] };
+        break;
       }
     }
-    if (stillForks) {
-      terminalReason = "fork_still_possible";
+    if (hanging) {
+      terminalReason = hanging.role === "rook" ? "rook_hangs" : "queen_hangs";
+      terminalAttacker = hanging.attacker;
+      terminalSquareOverride = hanging.square;
     } else {
-      completed = true;
+      let stillForks = false;
+      for (const knightSquare of knightSquares) {
+        const knightPiece = ce.pieceAt(newFen, knightSquare);
+        if (!knightPiece) continue;
+        for (const dest of ce.legalDestinations(newFen, knightSquare)) {
+          const destSq = dest.square;
+          const hits = currentTargets.filter((t) => ce.controlsSquare(newFen, knightSquare, t, destSq)).length;
+          if (hits >= 2 && !ce.anyEnemyControls(newFen, knightPiece.color, destSq)) {
+            stillForks = true;
+            break;
+          }
+        }
+        if (stillForks) break;
+      }
+      if (stillForks) {
+        terminalReason = "fork_still_possible";
+      } else {
+        completed = true;
+      }
     }
   } else if (accept.type === "skewer") {
     // WP18 שיפוד: mirrors app/curriculum_runner.py's identically-named
@@ -1599,6 +1697,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
       applied: true, correct: existing.correct,
       feedback_he: config.feedback_he[existing.correct ? "T" : "F"],
       accepted_option_id: config.accepted,
+      reveal_diagonal: config.reveal_diagonal || null,
     });
   }
 
@@ -1612,6 +1711,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
     cue: correct ? "success_chime" : "corrective",
     feedback_he: config.feedback_he[correct ? "T" : "F"],
     accepted_option_id: config.accepted,
+    reveal_diagonal: config.reveal_diagonal || null,
   });
 }
 
@@ -1666,8 +1766,18 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   const messageHe = accepted.message_he || turn.message_he || "";
   const newTurnIndex = turnIndex + 1;
   const finished = newTurnIndex >= turns.length;
+
+  // WP19 #17: the guided fork's own "show both fork arrows, then drop
+  // the one whose target just moved away" -- mirrors
+  // app/curriculum_runner.py's identical fields exactly.
+  const revealDiagonals = accepted.reveal_diagonals || null;
+  const replyKeepDiagonal = accepted.reply_keep_diagonal || null;
+
   const lastMove = opponentMove || { from: fromSq, to: toSq };
-  const newGame = { fen: newFen, turn_index: newTurnIndex, completed: finished, last_move: lastMove };
+  const newGame = {
+    fen: newFen, turn_index: newTurnIndex, completed: finished, last_move: lastMove,
+    reveal_diagonal: replyKeepDiagonal,
+  };
   state.phase = { ...state.phase, guided: newGame };
   saveState();
 
@@ -1682,6 +1792,9 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
     nextTargetSquares: nextTurn ? nextTurn.target_squares || null : null,
     pauseMs: opponentMove ? 750 : null,
+    // WP19 #17.
+    revealDiagonals,
+    replyKeepDiagonal,
   });
 }
 

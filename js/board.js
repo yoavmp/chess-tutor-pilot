@@ -98,7 +98,13 @@ window.ChessTutorBoard = (function () {
     return { ranks: [8, 7, 6, 5, 4, 3, 2, 1], files: [0, 1, 2, 3, 4, 5, 6, 7] };
   }
 
-  function buildGrid(container, ariaLabel, orientation) {
+  // WP19 #15: `hideCoordinates` suppresses the rank/file labels below
+  // -- used only by the defense-comparison question's own "...Qxg5,
+  // hxg5" miniature sub-pager boards, never the main board or an aids
+  // page, both of which keep coordinates exactly as before (the
+  // parameter defaults to showing them, so every existing caller is
+  // unaffected). Mirrors app/static/js/board.js exactly.
+  function buildGrid(container, ariaLabel, orientation, hideCoordinates) {
     container.innerHTML = "";
     container.setAttribute("role", "grid");
     container.setAttribute("aria-label", ariaLabel);
@@ -113,13 +119,13 @@ window.ChessTutorBoard = (function () {
         btn.dataset.square = square;
         btn.tabIndex = -1;
         btn.setAttribute("role", "gridcell");
-        if (colIdx === 0) {
+        if (!hideCoordinates && colIdx === 0) {
           const rankLabel = document.createElement("span");
           rankLabel.className = "coord-label coord-rank";
           rankLabel.textContent = String(rank);
           btn.appendChild(rankLabel);
         }
-        if (rowIdx === oriented.ranks.length - 1) {
+        if (!hideCoordinates && rowIdx === oriented.ranks.length - 1) {
           const fileLabel = document.createElement("span");
           fileLabel.className = "coord-label coord-file";
           fileLabel.textContent = FILES[fi];
