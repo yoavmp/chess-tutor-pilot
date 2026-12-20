@@ -16,6 +16,8 @@ import * as ne from "./notation_explain.js";
 // other chapter's saved step/phase shape.
 const STORAGE_KEY_CHAPTER1 = "chessTutorPilotState";
 const STORAGE_KEY_CHAPTER2 = "chessTutorPilotState_chapter2";
+// WP22: Chapter 3 gets its own distinct key, same rationale as Chapter 2's.
+const STORAGE_KEY_CHAPTER3 = "chessTutorPilotState_chapter3";
 // WP14 item 10: which chapter was active most recently -- app.js's own
 // startLesson() consults this first (falling back to its original
 // chapter1-then-chapter2-progress heuristic when absent), so that a
@@ -130,6 +132,14 @@ function seedPhaseState(step) {
   if (config.kind === "single_choice") {
     return { viewed: false };
   }
+  if (config.kind === "multi_select") {
+    // WP22: a tap-to-toggle board-selection task -- mirrors
+    // app/curriculum_runner.py's identically-named branch exactly.
+    return {
+      multi: { selected: [], completed: false, seed_fen: config.fen },
+      run: 1, viewed: false, hint_unlocked: false,
+    };
+  }
   if (config.kind === "guided_game") {
     return {
       guided: { fen: config.fen, turn_index: 0, completed: false, last_move: null },
@@ -231,7 +241,17 @@ function revealMoveSequence(fen, moves) {
   let stepFen = fen;
   for (const move of moves) {
     const result = ce.applyMove(stepFen, move.from, move.to, move.promotion || null);
-    out.push({ fen: result.fen, san: result.san, explanationHe: ne.explainMove(result) });
+    out.push({
+      fen: result.fen, san: result.san, explanationHe: ne.explainMove(result),
+      // WP22 §F item 2: a "prevent_mate" consequence animates this same
+      // sequence ply by ply on the real board (lastMove highlight,
+      // move/capture/check/checkmate sound cue) -- every pre-existing
+      // caller only ever read the three fields above, so these
+      // additions are purely additive. Mirrors
+      // app/curriculum_runner.py's identical extension exactly.
+      from: move.from, to: move.to,
+      capture: result.capture, check: result.check, checkmate: result.checkmate,
+    });
     stepFen = result.fen;
   }
   return out;
@@ -239,10 +259,57 @@ function revealMoveSequence(fen, moves) {
 
 const ATTACKER_PIECE_HE = { K: "המלך", Q: "המלכה", R: "הצריח", B: "הרץ", N: "הפרש", P: "הרגלי" };
 
+// WP22 §D/§E: generic, chapter-agnostic Hebrew vocabulary for a
+// multi_select task's own wrong-click message -- mirrors
+// app/curriculum_runner.py's identical small, self-contained dict
+// exactly.
+const PIECE_NAME_HE = { K: "מלך", Q: "מלכה", R: "צריח", B: "רץ", N: "פרש", P: "רגלי" };
+const FEMININE_PIECE_TYPES = new Set(["Q"]);
+const COLOR_ADJ_HE = { white: "לבן", black: "שחור" };
+const COLOR_ADJ_HE_FEMININE = { white: "לבנה", black: "שחורה" };
+
+// WP22 §D: the position a multi_select task's own clicks/submission
+// are actually graded against -- `config.fen` with `grading_pre_moves`
+// (optional) applied once, never shown until success. Mirrors
+// app/curriculum_runner.py's `_multi_select_grading_fen` exactly.
+function multiSelectGradingFen(config) {
+  let fen = config.fen;
+  for (const pm of config.grading_pre_moves || []) {
+    fen = ce.applyMove(fen, pm.from, pm.to, pm.promotion || null).fen;
+  }
+  return fen;
+}
+
+// Mirrors app/curriculum_runner.py's
+// `_multi_select_wrong_click_message_he` exactly.
+function multiSelectWrongClickMessageHe(config, gradingFen, square) {
+  const override = (config.wrong_click_message_he_by_square || {})[square];
+  if (override !== undefined) return override;
+  const occupant = ce.pieceAt(gradingFen, square);
+  if (!occupant) return config.empty_click_message_he || "זו לא משבצת רלוונטית לתרגיל הזה.";
+  const { type: pieceType, color } = occupant;
+  const feminine = FEMININE_PIECE_TYPES.has(pieceType);
+  const pieceHe = PIECE_NAME_HE[pieceType] || pieceType;
+  const colorHe = (feminine ? COLOR_ADJ_HE_FEMININE : COLOR_ADJ_HE)[color];
+  const verbHe = color === config.attacker_color ? "להתקיף" : "להגן על";
+  const cantHe = feminine ? "יכולה" : "יכול";
+  const targetHe = config.target_piece_name_he || "הכלי";
+  return `לא בדיוק, ${pieceHe} ה${colorHe} שב-${square} לא ${cantHe} ${verbHe} את ${targetHe}.`;
+}
+
 function terminalMessageHe(config, terminal, fen, piece, square, attacker = null, fromSquare = null) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
-  if (terminal === "no_mate") return fen ? nearMissMessageHe(fen, config) : null;
+  if (terminal === "no_mate") {
+    // WP22 §A item 5: a move-specific override (e.g. Qxe5+, whose
+    // resulting king has zero legal escape squares) takes priority
+    // over the generic computed message -- mirrors
+    // app/curriculum_runner.py's identical override lookup exactly.
+    const moveKey = fromSquare && square ? fromSquare + square : null;
+    const nearMissOverrideHe = moveKey ? (config.near_miss_overrides_he || {})[moveKey] : undefined;
+    if (nearMissOverrideHe !== undefined) return nearMissOverrideHe;
+    return fen ? nearMissMessageHe(fen, config) : null;
+  }
   // WP18: the fork/skewer/pin teaching and defense accept types' own
   // near-miss reasons -- mirrors app/curriculum_runner.py's identical
   // plain "config field" branches exactly.
@@ -513,15 +580,30 @@ function chapterRegistryEntry(id, titleHe, data) {
   };
 }
 
+// WP14 items 7-8 (extended by WP22 for Chapter 3): every chapter
+// *earlier* than the active one has its own aids already fully
+// accessible -- mirrors app/curriculum_runner.py's
+// `_earlier_content_modules` exactly, generalized from "Chapter 2
+// inherits Chapter 1's" to "Chapter 3 inherits both."
+function earlierChapterData() {
+  if (!allCurriculumData) return [];
+  if (activeChapter === "chapter2") return [allCurriculumData];
+  if (activeChapter === "chapter3") return [allCurriculumData, allCurriculumData.chapter2];
+  return [];
+}
+
 function earlierChapterAidPages() {
-  if (activeChapter !== "chapter2" || !allCurriculumData) return [];
   const savedCur = cur;
-  cur = allCurriculumData;
+  const pages = [];
   try {
-    return (cur.AIDS || []).map((aid) => ({ id: aid.id, titleHe: aid.title_he, ...aidContent(aid.id) }));
+    for (const data of earlierChapterData()) {
+      cur = data;
+      pages.push(...(cur.AIDS || []).map((aid) => ({ id: aid.id, titleHe: aid.title_he, ...aidContent(aid.id) })));
+    }
   } finally {
     cur = savedCur;
   }
+  return pages;
 }
 
 // WP11 #4: flat list, no subchapter grouping.
@@ -602,8 +684,9 @@ function saveState() {
 export function init(curriculumData, chapter = "chapter1") {
   allCurriculumData = curriculumData;
   activeChapter = chapter;
-  cur = chapter === "chapter2" ? curriculumData.chapter2 : curriculumData;
-  storageKey = chapter === "chapter2" ? STORAGE_KEY_CHAPTER2 : STORAGE_KEY_CHAPTER1;
+  cur = chapter === "chapter2" ? curriculumData.chapter2 : chapter === "chapter3" ? curriculumData.chapter3 : curriculumData;
+  storageKey =
+    chapter === "chapter2" ? STORAGE_KEY_CHAPTER2 : chapter === "chapter3" ? STORAGE_KEY_CHAPTER3 : STORAGE_KEY_CHAPTER1;
   state = loadState();
   // WP12 #3: a retired checkpoint (e.g. the removed knight
   // introduction) resolves transparently to its replacement, persisted
@@ -641,6 +724,15 @@ export function lastActiveChapter() {
 export function hasChapter2Progress() {
   try {
     return sessionStorage.getItem(STORAGE_KEY_CHAPTER2) !== null;
+  } catch {
+    return false;
+  }
+}
+
+// WP22: see hasChapter2Progress's identical comment.
+export function hasChapter3Progress() {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY_CHAPTER3) !== null;
   } catch {
     return false;
   }
@@ -710,7 +802,11 @@ export function buildBootstrap() {
     // never off this request's own active `cur`, so choosing a
     // chapter in the menu never needs this attempt's own content
     // module to change first.
-    chapters: [chapterRegistryEntry("chapter1", "פרק 1", allCurriculumData), chapterRegistryEntry("chapter2", "פרק 2", (allCurriculumData || {}).chapter2)],
+    chapters: [
+      chapterRegistryEntry("chapter1", "פרק 1", allCurriculumData),
+      chapterRegistryEntry("chapter2", "פרק 2", (allCurriculumData || {}).chapter2),
+      chapterRegistryEntry("chapter3", "פרק 3", (allCurriculumData || {}).chapter3),
+    ],
   };
 
   const kind = config.kind;
@@ -741,14 +837,22 @@ export function buildBootstrap() {
     // different card is shown.
     if ("card_reveal_diagonals" in config) content.cardRevealDiagonals = config.card_reveal_diagonals;
     if ("highlight_squares" in config) content.highlightSquares = config.highlight_squares;
-    if ("find_square" in config) {
+    if ("find_square" in config || "find_file" in config) {
       content.found = Boolean((phase.intro || {}).found);
-      content.findSquare = config.find_square;
+      content.findSquare = config.find_square || null;
+      // WP22 §I item 2: a whole-file click target instead of one exact
+      // square -- mirrors app/curriculum_runner.py's identical field.
+      content.findFile = config.find_file || null;
       content.wrongMessageHe = config.wrong_message_he;
       content.foundMessageHe = config.found_message_he;
       content.foundSound = config.found_sound || "success_chime";
       if (config.found_reveal_diagonal) {
         content.foundRevealDiagonal = (phase.intro || {}).found ? config.found_reveal_diagonal : null;
+      }
+      // WP22 §G item 1: "show both arrows" once every find task on
+      // this step has been satisfied.
+      if (config.found_reveal_diagonals) {
+        content.foundRevealDiagonals = (phase.intro || {}).found ? config.found_reveal_diagonals : null;
       }
     }
     if ("demo_square" in config) {
@@ -872,11 +976,15 @@ export function buildBootstrap() {
       revealControlSquare: completed ? config.reveal_control_square || null : null,
       terminal,
       terminalMessageHe: terminal
-        ? terminalMessageHe(
-            config, terminal, playState.fen, playState.terminal_piece, playState.terminal_square,
-            playState.terminal_attacker || null, playState.terminal_from_square || null
-          )
+        ? playState.terminal_message_direct !== undefined && playState.terminal_message_direct !== null
+          ? playState.terminal_message_direct
+          : terminalMessageHe(
+              config, terminal, playState.fen, playState.terminal_piece, playState.terminal_square,
+              playState.terminal_attacker || null, playState.terminal_from_square || null
+            )
         : null,
+      // WP22 §F item 2: see playMove's identical field.
+      consequenceSequence: terminal ? playState.terminal_consequence_sequence || null : null,
       // WP14 item 2: resuming a frozen "safe_square" miss must show the
       // same attacker arrow the live response did.
       terminalArrow:
@@ -928,6 +1036,28 @@ export function buildBootstrap() {
       // WP19 #36/37: shown only once answered -- mirrors
       // app/curriculum_runner.py's identical field exactly.
       revealDiagonal: answered ? config.reveal_diagonal || null : null,
+      // WP22 §I item 1: a plural sibling of the field above.
+      revealDiagonals: answered ? config.reveal_diagonals || null : null,
+    };
+  } else if (kind === "multi_select") {
+    // WP22 §D/§E: mirrors app/curriculum_runner.py's identically-named
+    // branch exactly.
+    const multiState = phase.multi || seedPhaseState(step).multi;
+    const completed = Boolean(multiState.completed);
+    const selected = multiState.selected || [];
+    payload.content = {
+      cardsHe: config.cards_he,
+      hintHe: config.hint_he || null,
+      fen: config.fen,
+      displayArrow: config.display_arrow || null,
+      selected,
+      completed,
+      run: typeof phase.run === "number" ? phase.run : 1,
+      viewed: Boolean(phase.viewed),
+      successMessageHe: completed ? multiState.success_message_he || null : null,
+      revealFen: completed ? multiState.reveal_fen || null : null,
+      revealDiagonals: completed ? multiState.reveal_diagonals || null : null,
+      hintUnlocked: Boolean(phase.hint_unlocked),
     };
   } else if (kind === "guided_game") {
     const game = phase.guided || seedPhaseState(step).guided;
@@ -975,6 +1105,7 @@ export function advance({ from_step: fromStep }) {
   const config = cur.STEPS[currentStep];
   const ADVANCING_KINDS = [
     "intro", "drill", "play_task", "done", "piece_inspector", "single_choice", "guided_game",
+    "multi_select",
   ];
   if (!config || !ADVANCING_KINDS.includes(config.kind)) {
     return bad("no such transition");
@@ -985,7 +1116,9 @@ export function advance({ from_step: fromStep }) {
   // displayed, in order, before "המשך לשלב הבא" is honored, regardless
   // of whether the step also has its own task.
   if (
-    ["intro", "drill", "play_task", "piece_inspector", "single_choice", "guided_game"].includes(config.kind) &&
+    ["intro", "drill", "play_task", "piece_inspector", "single_choice", "guided_game", "multi_select"].includes(
+      config.kind
+    ) &&
     !state.phase.viewed
   ) {
     return bad("instructions not yet viewed");
@@ -1016,6 +1149,9 @@ export function advance({ from_step: fromStep }) {
   if (config.kind === "guided_game") {
     if (!(state.phase.guided || {}).completed) return bad("guided game not finished yet");
   }
+  if (config.kind === "multi_select") {
+    if (!(state.phase.multi || {}).completed) return bad("selection not finished yet");
+  }
 
   const newStep = nextStepAfter(currentStep);
   if (newStep === null) return bad("already at the last step");
@@ -1034,7 +1170,12 @@ export function markViewed({ step }) {
   const current = state.step;
   if (step !== current) return ok({ applied: false, step: current });
   const config = cur.STEPS[current];
-  if (!config || !["intro", "drill", "play_task", "piece_inspector", "single_choice", "guided_game"].includes(config.kind)) {
+  if (
+    !config ||
+    !["intro", "drill", "play_task", "piece_inspector", "single_choice", "guided_game", "multi_select"].includes(
+      config.kind
+    )
+  ) {
     return ok({ applied: false, step: current });
   }
   if (!state.phase.viewed) {
@@ -1093,23 +1234,30 @@ export function aidsOnboardingAdvance() {
 export function findSquare({ square }) {
   const step = state.step;
   const config = cur.STEPS[step];
-  if (!config || config.kind !== "intro" || !("find_square" in config)) {
+  if (!config || config.kind !== "intro" || !("find_square" in config || "find_file" in config)) {
     return ok({ applied: false, step });
   }
 
-  const correct = square === config.find_square;
+  // WP22 §I item 2: a whole-file click target (any of its 8 squares,
+  // including empty ones) instead of one exact square -- mirrors
+  // app/curriculum_runner.py's identical generalization exactly.
+  const correct = config.find_file ? Boolean(square) && square[0] === config.find_file : square === config.find_square;
   const occupant = square ? ce.pieceAt(config.board_fen, square) : null;
 
-  // WP13: Chapter 2 has no per-piece wrong-click catalog of its own
-  // (its find_square steps name a specific piece or square, not
-  // always the king) -- its own generic `wrong_message_he` always
-  // applies, mirroring app/curriculum2.py's own `describe_wrong_click`
-  // stub.
-  const isChapter2 = cur.REAL_SESSION_NUMBER === 2;
+  // WP13 (extended by WP22 for Chapter 3): neither Chapter 2 nor
+  // Chapter 3 has a per-piece wrong-click catalog of its own -- their
+  // own generic `wrong_message_he` always applies, mirroring
+  // app/curriculum2.py's/app/curriculum3.py's own `describe_wrong_click`
+  // stubs. A whole-file click target also never uses it (no single
+  // "the" piece to describe for a wrong file).
+  const hasNoWrongClickCatalog = cur.REAL_SESSION_NUMBER === 2 || cur.REAL_SESSION_NUMBER === 3;
   let messageHe;
   if (correct) messageHe = config.found_message_he;
-  else if (occupant && !isChapter2) messageHe = describeWrongClick(occupant.type, occupant.color);
-  else messageHe = config.wrong_message_he;
+  else if (occupant && !hasNoWrongClickCatalog && !config.find_file) {
+    messageHe = describeWrongClick(occupant.type, occupant.color);
+  } else {
+    messageHe = config.wrong_message_he;
+  }
 
   if (correct) {
     state.phase = { ...state.phase, intro: { found: true } };
@@ -1122,6 +1270,8 @@ export function findSquare({ square }) {
     // WP13: the live success response carries its own reveal data --
     // see app/curriculum_runner.py's identical field.
     found_reveal_diagonal: correct ? config.found_reveal_diagonal || null : null,
+    // WP22 §G item 1: see app/curriculum_runner.py's identical plural field.
+    found_reveal_diagonals: correct ? config.found_reveal_diagonals || null : null,
   });
 }
 
@@ -1248,8 +1398,14 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     // legal move by any other piece gets the generic redirect; only a
     // legal move by the actually-named piece that still fails the
     // task gets the piece-specific feedback.
+    // WP22 §A item 1: an exact from+to override takes priority over
+    // both of the above -- mirrors app/curriculum_runner.py's
+    // identical `wrong_task_overrides_he` lookup exactly.
     const expectedFrom = config.expected_from_square;
-    const messageHe = expectedFrom && fromSq !== expectedFrom
+    const moveSpecificWrongTaskHe = (config.wrong_task_overrides_he || {})[fromSq + toSq];
+    const messageHe = moveSpecificWrongTaskHe !== undefined
+      ? moveSpecificWrongTaskHe
+      : expectedFrom && fromSq !== expectedFrom
       ? config.wrong_piece_message_he || config.wrong_task_message_he || ""
       : config.wrong_task_message_he || "";
     return ok({ applied: false, wrongTask: true, message_he: messageHe, fen });
@@ -1273,6 +1429,8 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   let protectDefenseKind = null; // WP17: see the "protect_piece" branch below.
   let terminalSquareOverride = null; // WP17: see the "protect_piece" branch below.
   let matePatternKind = null; // WP18 item 6: see the "checkmate" branch below.
+  let terminalMessageDirect = null; // WP22 §F item 2: see the "prevent_mate" branch below.
+  let terminalConsequenceSequence = null; // WP22 §F item 2: see the "prevent_mate" branch below.
 
   if (accept.type === "checkmate") {
     if (result.checkmate) {
@@ -1528,6 +1686,31 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     } else {
       completed = true;
     }
+  } else if (accept.type === "prevent_mate") {
+    // WP22 §F item 2 ("רץ במתנה"): mirrors app/curriculum_runner.py's
+    // identically-named branch exactly -- any legal move is applied;
+    // exactly one of `safe_moves` (completes the task, its own
+    // success text authored in `success_message_he_by_move`) or
+    // `consequence_moves` (a named, non-intended branch -- plays out
+    // its own authored `sequence`, then freezes) matches the move's
+    // own from+to; anything else falls through to the generic
+    // fallback, which re-verifies live that `mating_move` still
+    // delivers checkmate before showing it.
+    const moveKey = fromSq + toSq;
+    const consequence = (accept.consequence_moves || {})[moveKey];
+    if ((accept.safe_moves || []).includes(moveKey)) {
+      completed = true;
+    } else if (consequence) {
+      terminalReason = "prevent_mate_retry";
+      terminalMessageDirect = consequence.message_he;
+      terminalConsequenceSequence = revealMoveSequence(newFen, consequence.sequence);
+    } else {
+      const mating = accept.mating_move;
+      const mateCheck = ce.applyMove(newFen, mating.from, mating.to);
+      terminalReason = "prevent_mate_retry";
+      terminalMessageDirect = accept.fallback_message_he || "";
+      terminalConsequenceSequence = mateCheck.checkmate ? revealMoveSequence(newFen, [mating]) : [];
+    }
   } else {
     completed = true;
     // WP13: a matched "exact" move's own per-move override takes
@@ -1559,12 +1742,19 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   // destination -- mirrors app/curriculum_runner.py's identical
   // `terminal_square` override exactly.
   const terminalSquare = terminalSquareOverride !== null ? terminalSquareOverride : toSq;
+  // WP22 §F item 2: a "prevent_mate" consequence freezes on the
+  // position *after* its own authored sequence has played out -- every
+  // other terminal reason has no such sequence and freezes on `newFen`
+  // unchanged, exactly as before.
+  const frozenFen = terminalConsequenceSequence && terminalConsequenceSequence.length
+    ? terminalConsequenceSequence[terminalConsequenceSequence.length - 1].fen
+    : newFen;
 
   if (terminalReason) {
     state.phase = {
       ...state.phase,
       play: {
-        fen: newFen, completed: false, terminal: terminalReason, last_move: lastMove,
+        fen: frozenFen, completed: false, terminal: terminalReason, last_move: lastMove,
         // WP12 #2: which piece the learner just moved -- so a
         // resumed/refreshed page's terminal message matches the live one.
         terminal_piece: result.piece,
@@ -1578,6 +1768,12 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         // forward so a resumed/refreshed "move_specific" message
         // (keyed by the exact from+to pair) matches the live one.
         terminal_from_square: fromSq,
+        // WP22 §F item 2: a "prevent_mate" consequence's own fixed
+        // message and already-resolved further sequence -- carried
+        // forward so a resumed/refreshed page replays the identical
+        // consequence instead of just the frozen final board.
+        terminal_message_direct: terminalMessageDirect,
+        terminal_consequence_sequence: terminalConsequenceSequence,
       },
       run,
     };
@@ -1586,15 +1782,20 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       applied: true,
       terminal: terminalReason,
       message_he:
-        terminalMessageHe(config, terminalReason, newFen, result.piece, terminalSquare, terminalAttacker, fromSq) ||
-        "",
-      fen: newFen,
+        terminalMessageDirect !== null
+          ? terminalMessageDirect
+          : terminalMessageHe(config, terminalReason, newFen, result.piece, terminalSquare, terminalAttacker, fromSq) ||
+            "",
+      fen: frozenFen,
       learnerFen,
       run,
       san: result.san,
       capture: result.capture,
       check: result.check,
       opponentMove,
+      // WP22 §F item 2: the already-resolved further moves/positions
+      // to animate before the board settles on `fen` above.
+      consequenceSequence: terminalConsequenceSequence,
       // WP14 item 2: "keep the failed landing visible for inspection"
       // -- an arrow from the real attacker to the square it would
       // capture on.
@@ -1740,6 +1941,95 @@ export function previewBranch({ from: fromSq, to: toSq }) {
   });
 }
 
+// WP22 §D/§E: a multi_select card's own tap-to-toggle click -- mirrors
+// app/curriculum_runner.py's `multiselect_toggle` route exactly. Never
+// mutates the live game state; only the learner's own running
+// selection set.
+export function multiselectToggle({ square }) {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "multi_select") return ok({ applied: false, step });
+
+  const gradingFen = multiSelectGradingFen(config);
+  const categories = config.categories || [];
+  const allSquares = new Set(categories.flatMap((cat) => cat.squares));
+  const targetSquare = config.target_square;
+
+  const multiState = state.phase.multi || seedPhaseState(step).multi;
+  let selected = [...(multiState.selected || [])];
+
+  if (targetSquare && square === targetSquare) {
+    return ok({ toggled: false, rejected: true, message_he: config.target_click_message_he || "", selected });
+  }
+
+  if (!allSquares.has(square)) {
+    const messageHe = multiSelectWrongClickMessageHe(config, gradingFen, square);
+    return ok({ toggled: false, rejected: true, message_he: messageHe, selected });
+  }
+
+  if (selected.includes(square)) {
+    selected = selected.filter((sq) => sq !== square);
+  } else {
+    selected.push(square);
+  }
+  state.phase = { ...state.phase, multi: { ...multiState, selected } };
+  saveState();
+
+  return ok({ toggled: true, rejected: false, selected });
+}
+
+// WP22 §D/§E: "סיימתי" -- mirrors app/curriculum_runner.py's
+// `multiselect_submit` route exactly. A wrong click never enters
+// `selected` at all (see multiselectToggle above), so an incomplete
+// submission can only ever be *missing* a category member, never
+// carrying an extra wrong one.
+export function multiselectSubmit() {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "multi_select") return ok({ applied: false, step });
+
+  const multiState = state.phase.multi || seedPhaseState(step).multi;
+  const selected = [...(multiState.selected || [])];
+  const selectedSet = new Set(selected);
+  const categories = config.categories || [];
+  const expected = new Set(categories.flatMap((cat) => cat.squares));
+
+  const sameSet = selectedSet.size === expected.size && [...expected].every((sq) => selectedSet.has(sq));
+  if (sameSet) {
+    const gradingFen = multiSelectGradingFen(config);
+    const targetSquare = config.target_square;
+    const revealDiagonals = targetSquare
+      ? [...selected].sort().map((sq) => ({ from: sq, to: targetSquare }))
+      : null;
+    const newMulti = {
+      ...multiState,
+      completed: true,
+      success_message_he: config.success_message_he || "",
+      reveal_fen: gradingFen !== config.fen ? gradingFen : null,
+      reveal_diagonals: revealDiagonals,
+    };
+    state.phase = { ...state.phase, multi: newMulti };
+    saveState();
+    return ok({
+      applied: true, completed: true,
+      message_he: config.success_message_he || "",
+      revealFen: newMulti.reveal_fen,
+      revealDiagonals,
+    });
+  }
+
+  const missingCategories = categories.filter((cat) => !cat.squares.every((sq) => selectedSet.has(sq)));
+  let messageHe;
+  if (missingCategories.length > 1 && config.both_missing_message_he) {
+    messageHe = config.both_missing_message_he;
+  } else if (missingCategories.length) {
+    messageHe = missingCategories[0].missing_message_he || config.incomplete_message_he || "";
+  } else {
+    messageHe = config.incomplete_message_he || "";
+  }
+  return ok({ applied: true, completed: false, message_he: messageHe, selected });
+}
+
 // WP13: one-shot scored multiple choice with no separate reason phase.
 export function singleChoiceSubmit({ option_id: optionId }) {
   const step = state.step;
@@ -1753,6 +2043,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
       feedback_he: config.feedback_he[existing.correct ? "T" : "F"],
       accepted_option_id: config.accepted,
       reveal_diagonal: config.reveal_diagonal || null,
+      reveal_diagonals: config.reveal_diagonals || null,
     });
   }
 
@@ -1767,6 +2058,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
     feedback_he: config.feedback_he[correct ? "T" : "F"],
     accepted_option_id: config.accepted,
     reveal_diagonal: config.reveal_diagonal || null,
+    reveal_diagonals: config.reveal_diagonals || null,
   });
 }
 
@@ -1820,7 +2112,13 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
 
   const messageHe = accepted.message_he || turn.message_he || "";
   const newTurnIndex = turnIndex + 1;
-  const finished = newTurnIndex >= turns.length;
+  // WP22 §J item 1: a final turn's own branch can be legal and fully
+  // played out, yet still not the intended solution -- `incomplete:
+  // true` means the sequence still plays and shows its own message,
+  // but the task itself is not marked done; with no further turn to
+  // advance into, the only way forward is the existing guided/reset
+  // action. Mirrors app/curriculum_runner.py's identical flag exactly.
+  const finished = newTurnIndex >= turns.length && !accepted.incomplete;
 
   // WP19 #17: the guided fork's own "show both fork arrows, then drop
   // the one whose target just moved away" -- mirrors
@@ -1988,7 +2286,7 @@ export function testerJump({ step, chapter }) {
   // re-inits fresh either way, so leaving `cur` pointed at the new
   // chapter here is never a stale/transient concern.
   if (chapter && chapter !== activeChapter) {
-    if (chapter !== "chapter1" && chapter !== "chapter2") return bad("unknown chapter");
+    if (chapter !== "chapter1" && chapter !== "chapter2" && chapter !== "chapter3") return bad("unknown chapter");
     init(allCurriculumData, chapter);
   }
   if (typeof step !== "string" || !cur.STEP_ORDER.includes(step)) {

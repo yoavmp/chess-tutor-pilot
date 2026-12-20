@@ -28,6 +28,9 @@ const LESSON_HANDLERS = {
   "guided/move": runner.guidedMove,
   "guided/reset": runner.guidedReset,
   "single_choice/submit": runner.singleChoiceSubmit,
+  // WP22: the new multi_select kind's own two routes.
+  "multiselect/toggle": runner.multiselectToggle,
+  "multiselect/submit": runner.multiselectSubmit,
 };
 
 // /session/<num>/lesson/event (the analytics beacon) is deliberately

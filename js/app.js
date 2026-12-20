@@ -23,6 +23,7 @@ const finishedShell = document.getElementById("finished-shell");
 const chapterPicker = document.getElementById("chapter-picker");
 const chapterPicker1Btn = document.getElementById("chapter-picker-1");
 const chapterPicker2Btn = document.getElementById("chapter-picker-2");
+const chapterPicker3Btn = document.getElementById("chapter-picker-3");
 const lessonHeaderTitle = document.getElementById("lesson-header-title");
 const finishedMessage = document.getElementById("finished-message");
 
@@ -32,10 +33,12 @@ const finishedMessage = document.getElementById("finished-message");
 const CHAPTER_TITLES = {
   chapter1: "קורס שח-מט למתחילים -- פרק 1",
   chapter2: "קורס שח-מט למתחילים -- פרק 2",
+  chapter3: "קורס שח-מט למתחילים -- פרק 3",
 };
 const CHAPTER_FINISHED_MESSAGES = {
   chapter1: "סיימתם את פרק 1 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.",
   chapter2: "סיימתם את פרק 2 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.",
+  chapter3: "סיימתם את פרק 3 של קורס שח-מט למתחילים. תודה שהשתתפתם בגרסת הניסיון.",
 };
 
 function fromBase64(value) {
@@ -123,12 +126,20 @@ async function startLesson(curriculumData) {
     await enterChapter(curriculumData, "chapter2");
     return;
   }
+  if (last === "chapter3" && runner.hasChapter3Progress()) {
+    await enterChapter(curriculumData, "chapter3");
+    return;
+  }
   if (runner.hasChapter1Progress()) {
     await enterChapter(curriculumData, "chapter1");
     return;
   }
   if (runner.hasChapter2Progress()) {
     await enterChapter(curriculumData, "chapter2");
+    return;
+  }
+  if (runner.hasChapter3Progress()) {
+    await enterChapter(curriculumData, "chapter3");
     return;
   }
   showChapterPicker(curriculumData);
@@ -139,6 +150,9 @@ chapterPicker1Btn.addEventListener("click", function () {
 });
 chapterPicker2Btn.addEventListener("click", function () {
   enterChapter(pendingCurriculumData, "chapter2");
+});
+chapterPicker3Btn.addEventListener("click", function () {
+  enterChapter(pendingCurriculumData, "chapter3");
 });
 
 async function boot() {

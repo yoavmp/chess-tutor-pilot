@@ -1227,6 +1227,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
           B.drawArrow(built.boardDiv, domSquares(), diagonal.from, diagonal.to);
         }
       }
+      // WP22 §G item 1: a plural sibling of the singular reveal above.
+      function showFoundRevealDiagonals(diagonals) {
+        (diagonals || []).forEach(function (d) {
+          B.drawArrow(built.boardDiv, domSquares(), d.from, d.to);
+        });
+      }
       function submitFind(square) {
         if (!findUnlocked || alreadyFound || !square) return;
         postLesson("/session/" + num + "/lesson/find", { square: square }).then(function (result) {
@@ -1239,11 +1245,26 @@ import { postLesson as localPostLesson } from "./local_api.js";
           if (result.json.correct && !alreadyFound) {
             alreadyFound = true;
             updateContinueVisibility();
-            const btn = built.boardDiv.querySelector('.square[data-square="' + square + '"]');
-            if (btn) btn.classList.add("is-selected", "square-success-flash");
+            // WP22 §I item 2: a whole-file click target has no single
+            // "the" square to mark -- highlight every square of the
+            // found file instead of just the one actually clicked.
+            if (content.findFile) {
+              Object.keys(domSquares())
+                .filter(function (sq) {
+                  return sq[0] === content.findFile;
+                })
+                .forEach(function (sq) {
+                  const fileBtn = built.boardDiv.querySelector('.square[data-square="' + sq + '"]');
+                  if (fileBtn) fileBtn.classList.add("is-selected");
+                });
+            } else {
+              const btn = built.boardDiv.querySelector('.square[data-square="' + square + '"]');
+              if (btn) btn.classList.add("is-selected", "square-success-flash");
+            }
             if (content.foundSound) playSound(content.foundSound);
             // WP13: the live response carries its own reveal data.
             showFoundRevealDiagonal(result.json.found_reveal_diagonal);
+            showFoundRevealDiagonals(result.json.found_reveal_diagonals);
           } else if (!result.json.correct) {
             playSound("corrective");
           }
@@ -1253,6 +1274,18 @@ import { postLesson as localPostLesson } from "./local_api.js";
         const foundBtn = built.boardDiv.querySelector('.square[data-square="' + content.findSquare + '"]');
         if (foundBtn) foundBtn.classList.add("is-selected");
         showFoundRevealDiagonal(content.foundRevealDiagonal);
+        showFoundRevealDiagonals(content.foundRevealDiagonals);
+      } else if (alreadyFound && content.findFile) {
+        Object.keys(domSquares())
+          .filter(function (sq) {
+            return sq[0] === content.findFile;
+          })
+          .forEach(function (sq) {
+            const fileBtn = built.boardDiv.querySelector('.square[data-square="' + sq + '"]');
+            if (fileBtn) fileBtn.classList.add("is-selected");
+          });
+        showFoundRevealDiagonal(content.foundRevealDiagonal);
+        showFoundRevealDiagonals(content.foundRevealDiagonals);
       }
       built.boardDiv.addEventListener("click", function (event) {
         const btn = event.target.closest(".square");
@@ -1891,6 +1924,154 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(actions);
   }
 
+  // WP22 §D/§E: a tap-to-toggle board-selection task -- mirrors
+  // app/static/js/curriculum.js's identically-named renderer exactly
+  // (minus the event-logging calls removed from this pilot entirely).
+  function renderMultiSelect(root) {
+    const built = buildLessonLayout("chess-board");
+    root.appendChild(built.layout);
+    built.refitBoard();
+
+    const B = window.ChessTutorBoard;
+    let fen = content.fen;
+    const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+    B.renderPieces(squares, B.parseFenBoard(fen));
+
+    let selected = {};
+    (content.selected || []).forEach(function (sq) {
+      selected[sq] = true;
+    });
+    let completed = !!content.completed;
+    let viewed = !!content.viewed;
+    let viewedSent = viewed;
+
+    function redrawSelection() {
+      B.clearCues(squares);
+      Object.keys(selected).forEach(function (sq) {
+        const btn = B.squareButton(squares, sq);
+        if (btn) btn.classList.add("is-selected");
+      });
+    }
+    redrawSelection();
+
+    function drawDecorations() {
+      if (completed) {
+        if (content.revealFen) {
+          fen = content.revealFen;
+          B.renderPieces(squares, B.parseFenBoard(fen));
+        }
+        (content.revealDiagonals || []).forEach(function (d) {
+          B.drawArrow(built.boardDiv, squares, d.from, d.to);
+        });
+      } else if (content.displayArrow) {
+        B.drawArrow(built.boardDiv, squares, content.displayArrow.from, content.displayArrow.to);
+      }
+    }
+    drawDecorations();
+
+    const pager = buildPager(content.cardsHe, {
+      startAtLast: viewed,
+      onLastReached: function () {
+        viewed = true;
+        if (!viewedSent) {
+          viewedSent = true;
+          markViewed(step);
+        }
+      },
+    });
+    pager.setSpeak(function (text) {
+      built.bishop.say(text);
+    });
+    built.panel.insertBefore(pager, built.bishop);
+
+    if (content.hintHe) {
+      const hintBtn = document.createElement("button");
+      hintBtn.type = "button";
+      hintBtn.className = "secondary-button";
+      hintBtn.textContent = "רמז";
+      const hintText = document.createElement("p");
+      hintText.className = "lesson-hint-text";
+      hintText.hidden = true;
+      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      hintBtn.addEventListener("click", function () {
+        hintText.hidden = false;
+        hintBtn.disabled = true;
+      });
+      built.panel.appendChild(hintBtn);
+      built.panel.appendChild(hintText);
+    }
+
+    const feedback = document.createElement("p");
+    feedback.className = "lesson-task-feedback";
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("aria-live", "polite");
+    if (completed && content.successMessageHe) {
+      feedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.successMessageHe);
+    }
+    built.panel.appendChild(feedback);
+
+    const actions = lessonActions();
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.className = "secondary-button";
+    submitBtn.textContent = "סיימתי";
+    submitBtn.hidden = completed;
+
+    const continueBtn = primaryButton("המשך לשלב הבא");
+    continueBtn.hidden = !completed || !viewed;
+
+    submitBtn.addEventListener("click", async function () {
+      submitBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/multiselect/submit", {});
+      submitBtn.disabled = false;
+      if (handledStale(result)) return;
+      if (result.status !== 200) {
+        showSaveError(built.panel, "השליחה נכשלה. נסו שוב.");
+        return;
+      }
+      feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
+      if (result.json.completed) {
+        completed = true;
+        playSound("success_chime");
+        submitBtn.hidden = true;
+        content.revealFen = result.json.revealFen;
+        content.revealDiagonals = result.json.revealDiagonals;
+        drawDecorations();
+        continueBtn.hidden = !viewed;
+      } else {
+        playSound("corrective");
+      }
+    });
+    continueBtn.addEventListener("click", function () {
+      advanceOrShowError(built.panel, continueBtn);
+    });
+    actions.appendChild(submitBtn);
+    actions.appendChild(continueBtn);
+    built.panel.appendChild(actions);
+
+    built.boardDiv.addEventListener("click", function (event) {
+      if (completed) return;
+      const btn = event.target.closest(".square");
+      if (!btn) return;
+      const square = btn.dataset.square;
+      postLesson("/session/" + num + "/lesson/multiselect/toggle", { square: square }).then(function (result) {
+        if (handledStale(result)) return;
+        if (result.status !== 200) return;
+        if (result.json.rejected) {
+          feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
+          playSound("corrective");
+          return;
+        }
+        selected = {};
+        (result.json.selected || []).forEach(function (sq) {
+          selected[sq] = true;
+        });
+        redrawSelection();
+        playSound("move");
+      });
+    });
+  }
+
   // WP13: a one-part scored multiple-choice question with no separate
   // reason/explain phase.
   // WP14 items 12-13: a small check/cross glyph for a single_choice
@@ -1925,6 +2106,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (content.revealDiagonal) {
         B.drawArrow(built.boardDiv, boardSquares, content.revealDiagonal.from, content.revealDiagonal.to);
       }
+      // WP22 §I item 1: a plural sibling of the field above.
+      (content.revealDiagonals || []).forEach(function (d, i) {
+        B.drawArrow(built.boardDiv, boardSquares, d.from, d.to, i > 0 || Boolean(content.revealDiagonal));
+      });
     }
 
     // WP14 items 12-13: the question lives in the bishop bubble,
@@ -1988,6 +2173,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
           // WP19 #36/37: shown only once answered -- live path.
           if (result.json.reveal_diagonal && boardSquares) {
             B.drawArrow(built.boardDiv, boardSquares, result.json.reveal_diagonal.from, result.json.reveal_diagonal.to);
+          }
+          // WP22 §I item 1: a plural sibling of the field above.
+          if (boardSquares) {
+            (result.json.reveal_diagonals || []).forEach(function (d, i) {
+              B.drawArrow(built.boardDiv, boardSquares, d.from, d.to, i > 0 || Boolean(result.json.reveal_diagonal));
+            });
           }
           updateContinueVisibility();
         });
@@ -2609,6 +2800,18 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (body.terminal) {
         locked = true;
         await playStaged(body, fromSquare, toSquare, pickMoveCue({ check: body.check, capture: body.capture }));
+        // WP22 §F item 2 ("prevent_mate"): a terminal outcome can carry
+        // its own short, already-resolved further sequence -- animated
+        // ply by ply, ending on the same frozen `fen` the response/
+        // resume already agree on. Mirrors app/static/js/curriculum.js's
+        // identical addition exactly.
+        for (const ply of body.consequenceSequence || []) {
+          await wait(600);
+          fen = ply.fen;
+          lastMove = { from: ply.from, to: ply.to };
+          render();
+          playSound(pickMoveCue({ check: ply.check, checkmate: ply.checkmate, capture: ply.capture }));
+        }
         gameOver = true;
         terminal = body.terminal;
         resetBtn.textContent = "נסו שוב";
@@ -2718,6 +2921,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     piece_inspector: renderPieceInspector,
     single_choice: renderSingleChoice,
     guided_game: renderGuidedGame,
+    multi_select: renderMultiSelect,
   };
 
   const renderer = RENDERERS[kind];
