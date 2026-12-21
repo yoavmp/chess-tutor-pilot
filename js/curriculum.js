@@ -1061,6 +1061,25 @@ import { postLesson as localPostLesson } from "./local_api.js";
       }).lock();
     }
 
+    // WP23 item 26 (and a latent WP22-era gap this also fixes, e.g.
+    // STEP_BLUNDER_OUTRO's own `reveal_diagonal`): an unconditional
+    // reveal -- not gated by a find-task or any per-card index, shown
+    // for the whole step -- works for either board-building path above
+    // via a plain DOM lookup (both populate `.square[data-square]`).
+    function allDomSquares() {
+      const map = {};
+      built.boardDiv.querySelectorAll(".square[data-square]").forEach(function (btn) {
+        map[btn.dataset.square] = btn;
+      });
+      return map;
+    }
+    if (content.revealDiagonal) {
+      B.drawArrow(built.boardDiv, allDomSquares(), content.revealDiagonal.from, content.revealDiagonal.to, true);
+    }
+    (content.revealDiagonals || []).forEach(function (d) {
+      B.drawArrow(built.boardDiv, allDomSquares(), d.from, d.to, true);
+    });
+
     const hasFindSquare = "found" in content;
     let alreadyFound = hasFindSquare && !!content.found;
     // WP8A request 3: "המשך לשלב הבא" additionally requires every
@@ -1518,6 +1537,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
       orientation: orientation,
     }).lock();
     built.bishop.say(content.promptHe);
+    // WP23 item 7: an unscored context ring (e.g. "that's the queen
+    // we're asking about"), shown unconditionally -- not an answer, so
+    // never gated.
+    if (content.circleSquare) {
+      const shim = {};
+      shim[content.circleSquare] = built.boardDiv.querySelector('.square[data-square="' + content.circleSquare + '"]');
+      window.ChessTutorBoard.drawCircles(built.boardDiv, shim, [content.circleSquare]);
+    }
 
     let chosen = null;
     const optionsDiv = document.createElement("div");
@@ -1566,6 +1593,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
       orientation: orientation,
     }).lock();
     built.bishop.say(content.promptHe);
+    // WP23 item 7: see renderPredict's identical comment.
+    if (content.circleSquare) {
+      const shim = {};
+      shim[content.circleSquare] = built.boardDiv.querySelector('.square[data-square="' + content.circleSquare + '"]');
+      window.ChessTutorBoard.drawCircles(built.boardDiv, shim, [content.circleSquare]);
+    }
 
     const chosenNote = document.createElement("p");
     chosenNote.className = "pilot-move-note";
@@ -1675,6 +1708,23 @@ import { postLesson as localPostLesson } from "./local_api.js";
       );
     }
 
+    // WP23 item 7: carried through this feedback phase's own pre-
+    // reveal frame (the queen is still actually there) and cleared the
+    // instant the reveal sequence's first ply (the capture) is paged
+    // into -- `clearCircles`/`drawCircles` is a separate overlay from
+    // the arrow above, so neither one clears the other.
+    let circleShown = !!content.circleSquare;
+    function paintCircle() {
+      window.ChessTutorBoard.clearCircles(built.boardDiv);
+      if (!circleShown || !content.circleSquare) return;
+      const shim = {};
+      shim[content.circleSquare] = built.boardDiv.querySelector(
+        '.square[data-square="' + content.circleSquare + '"]'
+      );
+      window.ChessTutorBoard.drawCircles(built.boardDiv, shim, [content.circleSquare]);
+    }
+    paintCircle();
+
     if (content.revealSan) {
       const revealNote = document.createElement("p");
       revealNote.className = "pilot-move-note";
@@ -1706,11 +1756,20 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const seqNote = document.createElement("p");
       seqNote.className = "pilot-move-note";
 
+      let lastSeqIdx = 0;
       function renderSeqStep(idx) {
+        lastSeqIdx = idx;
         const step = content.revealMoveSequence[idx];
         const boardMap = window.ChessTutorBoard.parseFenBoard(step.fen);
         window.ChessTutorBoard.renderPieces(seqSquares, boardMap);
         seqNote.textContent = "המהלך: " + step.san;
+        // WP23 item 7: "clear it when captured" -- the first ply of
+        // the main line already *is* the capture, so paging to or past
+        // it (idx 0+) drops the ring for good.
+        if (idx >= 0) {
+          circleShown = false;
+          paintCircle();
+        }
       }
 
       const seqPager = buildPager(
@@ -1722,6 +1781,32 @@ import { postLesson as localPostLesson } from "./local_api.js";
       seqWrap.appendChild(seqNote);
       seqWrap.appendChild(seqPager);
       built.panel.appendChild(seqWrap);
+
+      // WP23 item 29: "show ...Nf6 Qxf7#, return to the same position
+      // after ...Nf6, then show Bxf7+ separately" -- an independent
+      // alternate single-ply continuation from the same post-common
+      // position, toggled without disturbing the main pager's own
+      // position.
+      if (content.revealMoveAltBranch && content.revealMoveAltBranch.length) {
+        let showingAlt = false;
+        const altBtn = document.createElement("button");
+        altBtn.type = "button";
+        altBtn.className = "secondary-button";
+        altBtn.textContent = "הראו גם את " + content.revealMoveAltBranch[0].san;
+        altBtn.addEventListener("click", function () {
+          showingAlt = !showingAlt;
+          if (showingAlt) {
+            const alt = content.revealMoveAltBranch[0];
+            window.ChessTutorBoard.renderPieces(seqSquares, window.ChessTutorBoard.parseFenBoard(alt.fen));
+            seqNote.textContent = "המהלך: " + alt.san;
+            altBtn.textContent = "חזרו ל-" + content.revealMoveSequence[0].san;
+          } else {
+            renderSeqStep(lastSeqIdx);
+            altBtn.textContent = "הראו גם את " + content.revealMoveAltBranch[0].san;
+          }
+        });
+        seqWrap.appendChild(altBtn);
+      }
     }
 
     const actions = lessonActions();
@@ -2058,16 +2143,22 @@ import { postLesson as localPostLesson } from "./local_api.js";
         if (handledStale(result)) return;
         if (result.status !== 200) return;
         if (result.json.rejected) {
+          // WP23 items 13/16: a rejected click (wrong color, under the
+          // deferred-grading policy) still gets its own message, but
+          // never the corrective sound -- "no correctness cues...
+          // during selection."
           feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
-          playSound("corrective");
+          if (!content.deferredGrading) playSound("corrective");
           return;
         }
+        // WP23 item 13: "each edit clears stale feedback."
+        feedback.innerHTML = "";
         selected = {};
         (result.json.selected || []).forEach(function (sq) {
           selected[sq] = true;
         });
         redrawSelection();
-        playSound("move");
+        if (!content.deferredGrading) playSound("move");
       });
     });
   }
@@ -2095,9 +2186,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const B = window.ChessTutorBoard;
     let boardSquares = null;
+    // WP23 item 1: once answered, some steps show the actual resulting
+    // board (e.g. the knight physically on c6, b8 empty) rather than
+    // the pre-answer one -- regardless of which option was chosen.
+    const initialBoardFen = (content.answered && content.answeredBoardFen) || content.boardFen;
     if (content.boardFen) {
       boardSquares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
-      B.renderPieces(boardSquares, B.parseFenBoard(content.boardFen));
+      B.renderPieces(boardSquares, B.parseFenBoard(initialBoardFen));
       (content.highlightSquares || []).forEach(function (sq) {
         const btn = B.squareButton(boardSquares, sq);
         if (btn) B.addCue(btn, "cue-highlight");
@@ -2170,6 +2265,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
           feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.feedback_he || "");
           playSound(result.json.cue || (result.json.correct ? "success_chime" : "corrective"));
           markButtons();
+          // WP23 item 1: swap to the actual resulting board the instant
+          // it's answered -- live path.
+          if (result.json.answered_board_fen && boardSquares) {
+            B.renderPieces(boardSquares, B.parseFenBoard(result.json.answered_board_fen));
+          }
           // WP19 #36/37: shown only once answered -- live path.
           if (result.json.reveal_diagonal && boardSquares) {
             B.drawArrow(built.boardDiv, boardSquares, result.json.reveal_diagonal.from, result.json.reveal_diagonal.to);
@@ -2224,15 +2324,59 @@ import { postLesson as localPostLesson } from "./local_api.js";
     let viewed = !!content.viewed;
     let viewedSent = viewed;
 
+    // WP23 item 35: a step can opt out of the generic "**נסו בעצמכם**.
+    // " instruction prefix entirely -- every other guided_game step
+    // keeps it, unaffected.
+    const tryYourselfPrefix = content.noTryYourselfPrefix ? "" : "**נסו בעצמכם**. ";
     // WP14 items 21-23/30: the task instruction lives once, in the
     // bishop bubble -- no separate "under-bubble" paragraph duplicating
     // the identical text.
-    function setInstruction(text) {
-      built.bishop.say(text || "");
+    function setInstruction(text, skipPrefix) {
+      built.bishop.say((skipPrefix ? "" : tryYourselfPrefix) + (text || ""));
     }
     // WP14 item 4: bold throughout, including this dynamically
     // populated instruction.
-    setInstruction("**נסו בעצמכם**. " + (content.instructionHe || ""));
+    setInstruction(content.instructionHe || "");
+
+    // WP23 item 36: an unscored, open-reflection gate -- the board
+    // stays locked and the actionable instruction stays hidden behind
+    // "הצגת תשובה" until clicked (never gated by `noTryYourselfPrefix`,
+    // which only concerns the ordinary prefix above). A turn with no
+    // gate at all (every pre-existing guided_game step) leaves this
+    // null and nothing below ever runs.
+    let revealGate = content.revealGate || null;
+    let revealGateLocked = !!(revealGate && !revealGate.revealed);
+    const revealGateBtn = document.createElement("button");
+    revealGateBtn.type = "button";
+    revealGateBtn.className = "secondary-button";
+    revealGateBtn.textContent = "הצגת תשובה";
+    revealGateBtn.hidden = true;
+    function updateRevealGateUi() {
+      revealGateBtn.hidden = !revealGateLocked;
+      if (revealGate && revealGate.revealed) {
+        setInstruction(revealGate.answerTextHe || content.instructionHe || "");
+        (revealGate.answerDiagonals || []).forEach(function (d, i) {
+          B.drawArrow(built.boardDiv, squares, d.from, d.to, i > 0);
+        });
+      }
+    }
+    revealGateBtn.addEventListener("click", async function () {
+      revealGateBtn.disabled = true;
+      const result = await postLesson("/session/" + num + "/lesson/guided/reveal", {});
+      if (handledStale(result)) return;
+      if (result.status !== 200 || !result.json.applied) {
+        revealGateBtn.disabled = false;
+        return;
+      }
+      revealGate = { revealed: true, answerTextHe: result.json.answerTextHe, answerDiagonals: result.json.answerDiagonals };
+      revealGateLocked = false;
+      updateRevealGateUi();
+    });
+    built.panel.appendChild(revealGateBtn);
+    // Not called yet here: `updateRevealGateUi`'s own "already
+    // revealed" branch draws arrows against `squares`, which isn't
+    // declared until after the board is built below -- the initial
+    // call is deferred to right after the first `render()`.
 
     const hintBtn = document.createElement("button");
     hintBtn.type = "button";
@@ -2332,6 +2476,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (revealDiagonal) B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to);
     }
     render();
+    // WP23 item 36: see the reveal-gate button's own comment above --
+    // deferred until `squares` exists.
+    updateRevealGateUi();
 
     // WP14 item 32: selecting always owns the on-board highlight
     // directly (there is no async legal-moves fetch in this guided-
@@ -2406,7 +2553,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
       // are a normal part of play, neither one a save/persistence
       // failure, so neither should land on the generic error path.
       if (result.status === 409 && result.json && result.json.legal === false) {
-        sendEvent("illegal_attempt", { from: fromSq, to: toSq });
+        // Pre-existing stray `sendEvent` call removed here -- this
+        // pilot collects no analytics at all (see this file's own
+        // header), and the undefined reference was throwing before
+        // the feedback text below ever got set, found while verifying
+        // WP23 item 36's own "Kd2 illegal after Nf3+" case live.
         taskFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
         playSound("corrective");
         return;
@@ -2431,13 +2582,19 @@ import { postLesson as localPostLesson } from "./local_api.js";
         pendingSuccessAudio = audioDone;
         continueBtn.hidden = false;
       } else {
-        setInstruction("**נסו בעצמכם**. " + (body.nextInstructionHe || ""));
+        // WP23 item 36: the next turn can itself open behind a reveal
+        // gate -- every pre-existing turn transition has none, and
+        // `nextRevealGate` is simply null.
+        revealGate = body.nextRevealGate || null;
+        revealGateLocked = !!revealGate;
+        setInstruction(body.nextInstructionHe || "");
+        updateRevealGateUi();
         setHint(body.nextHintHe);
       }
     }
 
     function activate(square) {
-      if (completed || locked) return;
+      if (completed || locked || revealGateLocked) return;
       if (square === selected) {
         deselect();
         return;
@@ -2544,11 +2701,32 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // the declared preview card, selecting the piece still works (see
     // `activate()` below), but a destination click is a no-op.
     let previewOnly = false;
+    // WP23 item 3: a step can hide its own restart/hint controls
+    // entirely while an early bubble (e.g. 1/2) is on screen, and gate
+    // restart specifically on a genuine move attempt having happened
+    // (not merely piece-selection, a hint open, or paging) once past
+    // it -- scoped to steps that opt in via `gateControlsUntilCardIndex`.
+    const gateIdx = content.gateControlsUntilCardIndex;
+    let cardIdx = alreadyUnlocked ? content.cardsHe.length - 1 : 0;
+    let attempted = !!content.attempted;
+    // Declared (not yet built) before the pager below -- its own
+    // `setSpeak()` call renders synchronously, which can fire
+    // `onCardChange` (and so `updateControlsVisibility`) before either
+    // button exists yet; both checks below simply no-op until then.
+    let hintBtn = null;
+    let resetBtn = null;
+    function updateControlsVisibility() {
+      const pastGate = gateIdx === undefined || gateIdx === null || cardIdx >= gateIdx;
+      if (hintBtn) hintBtn.hidden = !pastGate || !content.hintUnlocked;
+      if (resetBtn) resetBtn.hidden = !pastGate || !attempted;
+    }
 
     const pager = buildPager(content.cardsHe, {
       startAtLast: alreadyUnlocked,
       onCardChange: function (idx) {
+        cardIdx = idx;
         registerAidUnlock(step, idx);
+        updateControlsVisibility();
         if (alreadyUnlocked || terminal) return;
         if (content.previewCardIndex !== undefined && content.previewCardIndex !== null) {
           previewOnly = idx === content.previewCardIndex;
@@ -2571,7 +2749,6 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // WP9A item 10: see renderIntro's identical comment.
     built.panel.insertBefore(pager, built.bishop);
 
-    let hintBtn = null;
     if (content.hintHe) {
       hintBtn = document.createElement("button");
       hintBtn.type = "button";
@@ -2604,7 +2781,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(taskFeedback);
 
     const actions = lessonActions();
-    const resetBtn = document.createElement("button");
+    resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "secondary-button";
     resetBtn.textContent = terminal ? "נסו שוב" : "התחילו מחדש";
@@ -2620,8 +2797,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
       }
       location.reload();
     });
+    // WP23 item 3: apply the real gate now that both buttons actually
+    // exist (the pager's own synchronous first render, above, ran this
+    // same check while they were still null and simply no-opped).
+    updateControlsVisibility();
     const continueBtn = primaryButton("המשך לשלב הבא");
-    continueBtn.hidden = !content.completed;
+    // WP23 item 32: Continue stays hidden until the chained then-find
+    // sub-stage (if this step has one) is also satisfied.
+    continueBtn.hidden = !content.completed || (!!content.thenFindSquare && !content.thenFound);
     // WP12 #4: see app/static/js/curriculum.js's identical comment --
     // Continue itself is never gated on the pending success cue; only
     // the actual advance (a full-page reload) waits for it, so a
@@ -2718,10 +2901,39 @@ import { postLesson as localPostLesson } from "./local_api.js";
           B.drawArrow(built.boardDiv, squares, diag.from, diag.to, i > 0 || Boolean(content.revealDiagonal));
         });
       }
+      // WP23 item 6: a red target ring, alongside whichever arrow(s)
+      // were just drawn above -- a separate overlay, never clears them.
+      if (content.revealCircle) {
+        B.drawCircles(built.boardDiv, squares, [content.revealCircle.square]);
+      }
       // WP14 items 15-16: the blue control mark alongside the arrow.
       if (content.revealControlSquare) {
         const btn = B.squareButton(squares, content.revealControlSquare);
         if (btn) B.addCue(btn, "cue-control");
+      }
+    }
+
+    // WP23 item 32: a completed move can chain into a second, click-
+    // to-find sub-stage on this same resulting board before Continue
+    // appears -- reuses /lesson/find (now also accepted for a
+    // play_task with `then_find_square`), same found/wrong-message
+    // shape as an ordinary intro find-task.
+    let thenFindPending = !!content.thenFindSquare && !content.thenFound;
+    let thenFound = !!content.thenFound;
+    async function submitThenFind(square) {
+      if (!thenFindPending || thenFound) return;
+      const result = await postLesson("/session/" + num + "/lesson/find", { square: square });
+      if (handledStale(result)) return;
+      if (result.status !== 200) return;
+      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
+      if (result.json.correct) {
+        thenFound = true;
+        const btn = B.squareButton(squares, square);
+        if (btn) btn.classList.add("is-selected", "square-success-flash");
+        playSound("success_chime");
+        continueBtn.hidden = false;
+      } else {
+        playSound("corrective");
       }
     }
 
@@ -2779,6 +2991,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
         promotion: promotion || null,
       });
       deselect();
+      // WP23 item 3: a submitted move attempt (legal-wrong, illegal, or
+      // completing) is what unhides the gated controls -- regardless
+      // of which branch below this call turns out to be.
+      if (!attempted) {
+        attempted = true;
+        updateControlsVisibility();
+      }
       if (handledStale(result)) return;
       if (result.status === 409 && result.json && result.json.legal === false) {
         taskFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
@@ -2834,13 +3053,19 @@ import { postLesson as localPostLesson } from "./local_api.js";
         taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
         content.revealDiagonal = body.revealDiagonal || null;
         content.revealDiagonals = body.revealDiagonals || null;
+        content.revealCircle = body.revealCircle || null;
         content.revealControlSquare = body.revealControlSquare || null;
         drawRevealDiagonal();
         // The first success render enables Continue immediately; the
         // actual advance (a full-page reload) is the one place that
         // still needs the cue to finish -- see its click handler above.
         pendingSuccessAudio = audioDone;
-        continueBtn.hidden = false;
+        // WP23 item 32: a chained then-find sub-stage (if this step has
+        // one) withholds Continue until it too is satisfied.
+        content.thenFindSquare = body.thenFindSquare || null;
+        thenFindPending = !!content.thenFindSquare;
+        thenFound = false;
+        continueBtn.hidden = thenFindPending;
         return;
       }
 
@@ -2891,9 +3116,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (!btn) return;
       focusSquare = btn.dataset.square;
       B.setRovingFocus(squares, focusSquare);
+      // WP23 item 32: once the move itself is done, a chained then-
+      // find click takes over instead of the ordinary move-activation
+      // path (which would otherwise just no-op on a completed task).
+      if (thenFindPending && !thenFound) {
+        submitThenFind(focusSquare);
+        return;
+      }
       activate(focusSquare);
     });
     built.boardDiv.addEventListener("keydown", function (event) {
+      if (thenFindPending && !thenFound && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        submitThenFind(focusSquare);
+        return;
+      }
       const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
       if (arrows[event.key]) {
         event.preventDefault();

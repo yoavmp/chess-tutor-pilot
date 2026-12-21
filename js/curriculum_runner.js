@@ -116,7 +116,21 @@ function seedPhaseState(step) {
   }
   if (config.kind === "play_task") {
     return {
-      play: { fen: seededPlayFen(config), completed: false, last_move: preMovesLastMove(config) },
+      play: {
+        fen: seededPlayFen(config), completed: false, last_move: preMovesLastMove(config),
+        // WP23 item 3: whether the learner has ever actually submitted
+        // a move attempt on this run (set the instant playMove is
+        // called, regardless of outcome). Distinct from `run > 1`:
+        // selecting a piece, opening a hint, or paging between bubbles
+        // never sets this. Only steps with `gate_controls_until_card_
+        // index` read it at all.
+        attempted: false,
+        // WP23 item 32: a completed move can chain into a second,
+        // click-to-find sub-stage on the same resulting board
+        // (`then_find_square`) before Continue appears -- see
+        // playMove/findSquare.
+        then_found: false,
+      },
       run: 1,
       viewed: false,
       hint_unlocked: false,
@@ -142,7 +156,18 @@ function seedPhaseState(step) {
   }
   if (config.kind === "guided_game") {
     return {
-      guided: { fen: config.fen, turn_index: 0, completed: false, last_move: null },
+      guided: {
+        fen: config.fen, turn_index: 0, completed: false, last_move: null,
+        // WP23 item 36: which first-turn branch (if any) was actually
+        // taken -- persisted so later turns' own `branches`-tagged
+        // accept entries can be filtered by it, and so a reveal-gated
+        // turn's branch-specific answer text/arrows survive reload.
+        // null for every guided_game step that never tags a branch.
+        branch: null,
+        // WP23 item 36: whether the current turn's own reveal gate (if
+        // it has one) has been clicked open yet -- see guidedReveal.
+        revealed: false,
+      },
       run: 1, viewed: false, hint_unlocked: false,
     };
   }
@@ -280,6 +305,20 @@ function multiSelectGradingFen(config) {
   return fen;
 }
 
+// WP22 §B item 4 / WP23 item 11 ("fix generated Hebrew for every piece
+// and both colors... use להגן על הכלי or לתקוף את הכלי; eliminate the
+// malformed להגן על את; prefer the actual target"): an exact per-square
+// override takes priority; otherwise a generic sentence naming the
+// actual occupant (piece/gender/color/square). Two independent grammar
+// facts, each applied regardless of the other: (1) "לתקוף" (not the
+// WP22-era "להתקיף") is the verb for attacking, and takes "את" before
+// its definite object; "להגן על" never takes "את" at all. (2) the
+// object named is the step's own `target_piece_name_he` when the task
+// is "who attacks/defends this piece" (with "שב-<target_square>"
+// appended), or else plainly "המשבצת <target_square>" when the task
+// has no piece at the target at all (`attacker_color` is never set in
+// that case). Reused verbatim at submit time for a deferred-grading
+// step's own "report one extra piece" rule (see multiselectSubmit).
 // Mirrors app/curriculum_runner.py's
 // `_multi_select_wrong_click_message_he` exactly.
 function multiSelectWrongClickMessageHe(config, gradingFen, square) {
@@ -289,12 +328,19 @@ function multiSelectWrongClickMessageHe(config, gradingFen, square) {
   if (!occupant) return config.empty_click_message_he || "זו לא משבצת רלוונטית לתרגיל הזה.";
   const { type: pieceType, color } = occupant;
   const feminine = FEMININE_PIECE_TYPES.has(pieceType);
-  const pieceHe = PIECE_NAME_HE[pieceType] || pieceType;
+  // WP23 item 11: the definite article belongs on *both* words --
+  // "המלך הלבן", never the old "מלך הלבן".
+  const pieceHe = "ה" + (PIECE_NAME_HE[pieceType] || pieceType);
   const colorHe = (feminine ? COLOR_ADJ_HE_FEMININE : COLOR_ADJ_HE)[color];
-  const verbHe = color === config.attacker_color ? "להתקיף" : "להגן על";
   const cantHe = feminine ? "יכולה" : "יכול";
-  const targetHe = config.target_piece_name_he || "הכלי";
-  return `לא בדיוק, ${pieceHe} ה${colorHe} שב-${square} לא ${cantHe} ${verbHe} את ${targetHe}.`;
+  const targetSquare = config.target_square || "";
+  const targetPieceNameHe = config.target_piece_name_he;
+  const objectHe = targetPieceNameHe ? `${targetPieceNameHe} שב-${targetSquare}` : `המשבצת ${targetSquare}`;
+  const verbPhraseHe =
+    config.attacker_color !== undefined && config.attacker_color !== null && color === config.attacker_color
+      ? `לתקוף את ${objectHe}`
+      : `להגן על ${objectHe}`;
+  return `לא בדיוק, ${pieceHe} ה${colorHe} שב-${square} לא ${cantHe} ${verbPhraseHe}.`;
 }
 
 function terminalMessageHe(config, terminal, fen, piece, square, attacker = null, fromSquare = null) {
@@ -822,6 +868,12 @@ export function buildBootstrap() {
       // with no board task of its own -- shown the same way a
       // drill/play_task's hint already is.
       hintHe: config.hint_he || null,
+      // WP23 item 3: an unconditional reveal -- not gated by a find-
+      // task or any per-card index, shown for the whole step -- works
+      // whether this step uses card_board_fens or a plain board_fen
+      // (curriculum.js draws it via a plain DOM lookup either way).
+      revealDiagonal: config.reveal_diagonal || null,
+      revealDiagonals: config.reveal_diagonals || null,
     };
     // WP15 item 1: some intro steps' hint is only meaningful once a
     // particular card's own click-task is active -- absent (null) for
@@ -896,6 +948,11 @@ export function buildBootstrap() {
         promptHe: config.prompt_a_he,
         options: config.options_a,
         lastMove: config.last_move || null,
+        // WP23 item 7: an unscored context ring (e.g. "that's the
+        // queen we're asking about") shown unconditionally through
+        // predict/explain -- not an answer, so never gated the way a
+        // reveal field is.
+        circleSquare: config.circle_square || null,
       };
     } else if (step === `${baseStep}${EXPLAIN_SUFFIX}`) {
       const chosenTarget = "predictValue" in reflection ? reflection.predictValue : null;
@@ -911,6 +968,7 @@ export function buildBootstrap() {
         chosenTargetLabel: chosenTargetOpt ? chosenTargetOpt.label_he : null,
         tryNumber,
         lastMove: config.last_move || null,
+        circleSquare: config.circle_square || null,
       };
     } else {
       const predictCorrect = Boolean(reflection.predictCorrect);
@@ -950,6 +1008,20 @@ export function buildBootstrap() {
         revealMoveSequence: config.reveal_move_sequence
           ? revealMoveSequence(config.fen, config.reveal_move_sequence)
           : null,
+        // WP23 item 29: "show ...Nf6 Qxf7#, return to the same
+        // position after ...Nf6, then show Bxf7+ separately" -- an
+        // alternate single-ply continuation from the exact position
+        // the main `revealMoveSequence`'s own first ply already
+        // reached (never re-applied to the base `fen` directly),
+        // explorable independently of the main line without affecting
+        // scoring.
+        revealMoveAltBranch: config.reveal_move_alt
+          ? revealMoveSequence(
+              revealMoveSequence(config.fen, config.reveal_move_sequence)[0].fen,
+              config.reveal_move_alt
+            )
+          : null,
+        circleSquare: config.circle_square || null,
         // WP14 items 5-6: two independent predictions never play the
         // corrective cue -- see curriculum.js's renderFeedback.
         neutralFeedback: Boolean(config.neutral_feedback),
@@ -972,6 +1044,9 @@ export function buildBootstrap() {
       revealDiagonal: completed ? config.reveal_diagonal || null : null,
       // WP18 item 5: see app/curriculum_runner.py's identical plural field.
       revealDiagonals: completed ? config.reveal_diagonals || null : null,
+      // WP23 item 6: a red target ring (e.g. the now-exposed queen),
+      // shown alongside revealDiagonal(s) once completed.
+      revealCircle: completed ? config.reveal_circle || null : null,
       // WP14 items 15-16: see app/curriculum_runner.py's identical field.
       revealControlSquare: completed ? config.reveal_control_square || null : null,
       terminal,
@@ -998,6 +1073,16 @@ export function buildBootstrap() {
       previewCardIndex: config.preview_card_index !== undefined ? config.preview_card_index : null,
       // WP10 #3: locked until a deliberate restart.
       hintUnlocked: Boolean(phase.hint_unlocked),
+      // WP23 item 3: see seedPhaseState's identical comment.
+      attempted: Boolean(playState.attempted),
+      gateControlsUntilCardIndex: config.gate_controls_until_card_index,
+      // WP23 item 32: a second, click-to-find sub-stage chained onto
+      // this same completed board -- Continue stays hidden until it
+      // too is satisfied (see the client's own matching check).
+      thenFindSquare: completed ? config.then_find_square || null : null,
+      thenFound: Boolean(playState.then_found),
+      thenFoundMessageHe: config.then_found_message_he,
+      thenWrongMessageHe: config.then_wrong_message_he,
     };
   } else if (kind === "piece_inspector") {
     const required = config.required_squares || [];
@@ -1038,6 +1123,12 @@ export function buildBootstrap() {
       revealDiagonal: answered ? config.reveal_diagonal || null : null,
       // WP22 §I item 1: a plural sibling of the field above.
       revealDiagonals: answered ? config.reveal_diagonals || null : null,
+      // WP23 item 1: swap to the actual post-move board once answered
+      // (e.g. "show the knight physically on c6, b8 empty") --
+      // regardless of which option was chosen, same withheld-until-
+      // answered convention.
+      answeredBoardFen: answered ? config.answered_board_fen || null : null,
+      answeredLastMove: answered ? config.answered_last_move || null : null,
     };
   } else if (kind === "multi_select") {
     // WP22 §D/§E: mirrors app/curriculum_runner.py's identically-named
@@ -1058,6 +1149,11 @@ export function buildBootstrap() {
       revealFen: completed ? multiState.reveal_fen || null : null,
       revealDiagonals: completed ? multiState.reveal_diagonals || null : null,
       hintUnlocked: Boolean(phase.hint_unlocked),
+      // WP23 items 13/16: "no correctness cues, sounds... during
+      // selection" -- the client skips its own generic toggle sound
+      // for a deferred-grading step; every pre-existing multi_select
+      // step (still immediate-reject) is unaffected.
+      deferredGrading: Boolean(config.deferred_grading),
     };
   } else if (kind === "guided_game") {
     const game = phase.guided || seedPhaseState(step).guided;
@@ -1065,12 +1161,47 @@ export function buildBootstrap() {
     const turns = config.turns;
     const currentTurn = turnIndex < turns.length ? turns[turnIndex] : null;
     const hints = config.hint_by_turn_he || [];
+    // WP23 item 36: a turn can carry a branch-specific instruction
+    // (e.g. "double check" vs "rook check" explanation, depending on
+    // which first move was actually played) -- falls back to the
+    // turn's own plain `instruction_he` for every pre-existing
+    // guided_game step, which never sets `instruction_he_by_branch`.
+    const branch = game.branch !== undefined ? game.branch : null;
+    const revealed = Boolean(game.revealed);
+    let instructionHe = null;
+    if (currentTurn) {
+      const byBranch = currentTurn.instruction_he_by_branch || {};
+      instructionHe = byBranch[branch] !== undefined ? byBranch[branch] : currentTurn.instruction_he || null;
+    }
+    // WP23 item 36: an unscored, open reflection gate -- the turn's
+    // own actionable instruction (and any branch-specific reveal
+    // arrows) stay hidden behind "הצגת תשובה" until the learner clicks
+    // it (see guidedReveal). A turn with no `reveal_gate_prompt_he`
+    // has no gate at all -- `revealGate` is simply null, and
+    // `instructionHe` above is used unchanged.
+    let revealGate = null;
+    if (currentTurn && currentTurn.reveal_gate_prompt_he && !revealed) {
+      instructionHe = currentTurn.reveal_gate_prompt_he;
+      revealGate = { promptHe: currentTurn.reveal_gate_prompt_he, revealed: false };
+    } else if (currentTurn && currentTurn.reveal_gate_prompt_he) {
+      // WP23 item 36: once revealed, the branch-specific answer
+      // (explanation + the actionable prompt that follows it, one
+      // combined string) becomes the turn's own displayed instruction,
+      // so a reload right after reveal shows the identical text with
+      // no extra round trip, and the board unlocks for the real move.
+      const answer = (currentTurn.reveal_gate_answer_by_branch || {})[branch] || {};
+      instructionHe = answer.text_he;
+      revealGate = {
+        promptHe: currentTurn.reveal_gate_prompt_he, revealed: true,
+        answerTextHe: answer.text_he, answerDiagonals: answer.diagonals,
+      };
+    }
     payload.content = {
       fen: game.fen,
       completed: Boolean(game.completed),
       turnIndex,
       totalTurns: turns.length,
-      instructionHe: currentTurn ? currentTurn.instruction_he : null,
+      instructionHe,
       // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
       targetSquares: currentTurn ? currentTurn.target_squares || null : null,
       lastMove: game.last_move || null,
@@ -1082,6 +1213,14 @@ export function buildBootstrap() {
       run: typeof phase.run === "number" ? phase.run : 1,
       viewed: Boolean(phase.viewed),
       hintUnlocked: Boolean(phase.hint_unlocked),
+      // WP23 item 35: suppress the generic "**נסו בעצמכם**. "
+      // instruction prefix for this one step -- scoped via a step-
+      // level flag, every other guided_game step unaffected.
+      noTryYourselfPrefix: Boolean(config.no_try_yourself_prefix),
+      // WP23 item 36: whether this turn is still gated behind an
+      // unrevealed "הצגת תשובה" -- locks the board client-side until
+      // it is clicked.
+      revealGate,
     };
   } else if (kind === "done") {
     payload.content = {
@@ -1130,7 +1269,11 @@ export function advance({ from_step: fromStep }) {
     if (!(state.phase.drill || {}).reached) return bad("drill not finished yet");
   }
   if (config.kind === "play_task") {
-    if (!(state.phase.play || {}).completed) return bad("task not finished yet");
+    const playStateForAdvance = state.phase.play || {};
+    if (!playStateForAdvance.completed) return bad("task not finished yet");
+    // WP23 item 32: a chained then-find sub-stage must also be
+    // satisfied before Continue is honored.
+    if (config.then_find_square && !playStateForAdvance.then_found) return bad("then-find not finished yet");
   }
   if (config.kind === "piece_inspector") {
     const required = config.required_squares || [];
@@ -1231,18 +1374,42 @@ export function aidsOnboardingAdvance() {
   return ok({ applied: true, onboarding: next });
 }
 
+// WP23 item 32: a play_task's own `then_find_square` chains a second,
+// click-to-find sub-stage onto its *own* completed board (e.g.
+// "immediately after ...Re8, click the bishop that blocks the other
+// rook") -- reached only once the move itself is done, so this is
+// otherwise identical to an ordinary intro find-task, just answered
+// from the resulting position instead of a dedicated board. Mirrors
+// app/curriculum_runner.py's identically-extended `find_square` route.
 export function findSquare({ square }) {
   const step = state.step;
   const config = cur.STEPS[step];
-  if (!config || config.kind !== "intro" || !("find_square" in config || "find_file" in config)) {
+  const thenFind = Boolean(config && config.kind === "play_task" && config.then_find_square);
+  const isIntroFind = Boolean(config && config.kind === "intro" && ("find_square" in config || "find_file" in config));
+  if (!config || (!isIntroFind && !thenFind)) {
     return ok({ applied: false, step });
   }
 
-  // WP22 §I item 2: a whole-file click target (any of its 8 squares,
-  // including empty ones) instead of one exact square -- mirrors
-  // app/curriculum_runner.py's identical generalization exactly.
-  const correct = config.find_file ? Boolean(square) && square[0] === config.find_file : square === config.find_square;
-  const occupant = square ? ce.pieceAt(config.board_fen, square) : null;
+  let findSquareTarget, boardFen, findFile;
+  if (thenFind) {
+    const playState = state.phase.play || seedPhaseState(step).play;
+    if (!playState.completed || playState.then_found) {
+      return ok({ applied: false, step });
+    }
+    findSquareTarget = config.then_find_square;
+    boardFen = playState.fen;
+    findFile = null;
+  } else {
+    findSquareTarget = config.find_square || null;
+    boardFen = config.board_fen;
+    // WP22 §I item 2: a whole-file click target (any of its 8 squares,
+    // including empty ones) instead of one exact square -- mirrors
+    // app/curriculum_runner.py's identical generalization exactly.
+    findFile = config.find_file || null;
+  }
+
+  const correct = findFile ? Boolean(square) && square[0] === findFile : square === findSquareTarget;
+  const occupant = square ? ce.pieceAt(boardFen, square) : null;
 
   // WP13 (extended by WP22 for Chapter 3): neither Chapter 2 nor
   // Chapter 3 has a per-piece wrong-click catalog of its own -- their
@@ -1252,15 +1419,23 @@ export function findSquare({ square }) {
   // "the" piece to describe for a wrong file).
   const hasNoWrongClickCatalog = cur.REAL_SESSION_NUMBER === 2 || cur.REAL_SESSION_NUMBER === 3;
   let messageHe;
-  if (correct) messageHe = config.found_message_he;
-  else if (occupant && !hasNoWrongClickCatalog && !config.find_file) {
+  if (correct) {
+    messageHe = thenFind ? config.then_found_message_he : config.found_message_he;
+  } else if (thenFind) {
+    messageHe = config.then_wrong_message_he || "";
+  } else if (occupant && !hasNoWrongClickCatalog && !findFile) {
     messageHe = describeWrongClick(occupant.type, occupant.color);
   } else {
     messageHe = config.wrong_message_he;
   }
 
   if (correct) {
-    state.phase = { ...state.phase, intro: { found: true } };
+    if (thenFind) {
+      const playState = state.phase.play;
+      state.phase = { ...state.phase, play: { ...playState, then_found: true } };
+    } else {
+      state.phase = { ...state.phase, intro: { found: true } };
+    }
     saveState();
   }
 
@@ -1268,10 +1443,13 @@ export function findSquare({ square }) {
     correct,
     message_he: messageHe,
     // WP13: the live success response carries its own reveal data --
-    // see app/curriculum_runner.py's identical field.
-    found_reveal_diagonal: correct ? config.found_reveal_diagonal || null : null,
+    // see app/curriculum_runner.py's identical field. Never populated
+    // for the then-find chain -- it has no reveal fields of its own
+    // (the step's existing play_task reveal fields already fired when
+    // the move itself completed).
+    found_reveal_diagonal: correct && !thenFind ? config.found_reveal_diagonal || null : null,
     // WP22 §G item 1: see app/curriculum_runner.py's identical plural field.
-    found_reveal_diagonals: correct ? config.found_reveal_diagonals || null : null,
+    found_reveal_diagonals: correct && !thenFind ? config.found_reveal_diagonals || null : null,
   });
 }
 
@@ -1382,6 +1560,16 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   const run = typeof state.phase.run === "number" ? state.phase.run : 1;
   const fen = playState.fen;
   const accept = config.accept;
+
+  // WP23 item 3: a submitted move attempt (legal-wrong, illegal, or
+  // completing) is the one and only thing that flips this -- persisted
+  // immediately, before any of this function's several early-return
+  // branches, so every one of them (including a genuinely illegal
+  // destination) counts.
+  if (!playState.attempted) {
+    state.phase = { ...state.phase, play: { ...playState, attempted: true } };
+    saveState();
+  }
 
   const matchedMove = matchAcceptMove(accept, fromSq, toSq, promotion);
   // WP13: "safe_square" can optionally pin the exercise to one named
@@ -1755,6 +1943,12 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       ...state.phase,
       play: {
         fen: frozenFen, completed: false, terminal: terminalReason, last_move: lastMove,
+        // WP23 item 3: a terminal (frozen) state is still "attempted"
+        // -- this submission is exactly what produced it.
+        attempted: true,
+        // WP23 item 32: carried forward unchanged -- a terminal miss
+        // never touches the then-find sub-stage.
+        then_found: Boolean(playState.then_found),
         // WP12 #2: which piece the learner just moved -- so a
         // resumed/refreshed page's terminal message matches the live one.
         terminal_piece: result.piece,
@@ -1828,7 +2022,13 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     : null;
   state.phase = {
     ...state.phase,
-    play: { fen: newFen, completed, last_move: lastMove, success_message_he: successMessageHe },
+    play: {
+      fen: newFen, completed, last_move: lastMove, success_message_he: successMessageHe,
+      attempted: true,
+      // WP23 item 32: a *different* task completing (or re-completing
+      // on a retry) always starts its own then-find sub-stage fresh.
+      then_found: false,
+    },
     run,
   };
   saveState();
@@ -1850,8 +2050,12 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     revealDiagonal: completed ? config.reveal_diagonal || null : null,
     // WP18 item 5: see build_bootstrap's identical plural field.
     revealDiagonals: completed ? config.reveal_diagonals || null : null,
+    // WP23 item 6: see build_bootstrap's identical field.
+    revealCircle: completed ? config.reveal_circle || null : null,
     // WP14 items 15-16: see build_bootstrap's identical field.
     revealControlSquare: completed ? config.reveal_control_square || null : null,
+    // WP23 item 32: see build_bootstrap's identical field.
+    thenFindSquare: completed ? config.then_find_square || null : null,
     // WP14 items 17-19: a purely transient playback detail -- never
     // persisted.
     learnerAttackArrow,
@@ -1879,7 +2083,15 @@ export function playReset({ from_run: fromRun }) {
   // WP10 #3: see drillReset's identical comment.
   state.phase = {
     ...state.phase,
-    play: { fen: newFen, completed: false, last_move: preMovesLastMove(config) },
+    play: {
+      fen: newFen, completed: false, last_move: preMovesLastMove(config),
+      // WP23 item 3: a manual restart is itself only reachable once a
+      // move has already been attempted (that's what unhid the
+      // button) -- carried forward as True, never re-hidden by the
+      // very button that exercises it.
+      attempted: true,
+      then_found: false,
+    },
     run: newRun,
     hint_unlocked: true,
   };
@@ -1958,6 +2170,33 @@ export function multiselectToggle({ square }) {
   const multiState = state.phase.multi || seedPhaseState(step).multi;
   let selected = [...(multiState.selected || [])];
 
+  // WP23 items 13/16: a per-task selectable-color policy independent
+  // of the answer set -- any occupied square of the configured color
+  // (or, with no `selectable_color` at all, either color) toggles
+  // freely, including the target square itself; wrongness is judged
+  // only at submit time (see multiselectSubmit). An empty square does
+  // nothing (no message, no state change) -- not a rejection.
+  if (config.deferred_grading) {
+    const occupant = square ? ce.pieceAt(config.fen, square) : null;
+    if (!occupant) return ok({ toggled: false, rejected: false, selected });
+    const selectableColor = config.selectable_color;
+    if (selectableColor && occupant.color !== selectableColor) {
+      return ok({
+        toggled: false, rejected: true,
+        message_he: config.deferred_wrong_color_message_he || "",
+        selected,
+      });
+    }
+    if (selected.includes(square)) {
+      selected = selected.filter((sq) => sq !== square);
+    } else {
+      selected.push(square);
+    }
+    state.phase = { ...state.phase, multi: { ...multiState, selected } };
+    saveState();
+    return ok({ toggled: true, rejected: false, selected });
+  }
+
   if (targetSquare && square === targetSquare) {
     return ok({ toggled: false, rejected: true, message_he: config.target_click_message_he || "", selected });
   }
@@ -1993,6 +2232,32 @@ export function multiselectSubmit() {
   const selectedSet = new Set(selected);
   const categories = config.categories || [];
   const expected = new Set(categories.flatMap((cat) => cat.squares));
+
+  // WP23 item 13 ("ignore accidental duplicate submissions"): already
+  // frozen done -- return the same verdict again rather than treating
+  // it as a fresh grading pass.
+  if (multiState.completed) {
+    return ok({
+      applied: true, completed: true,
+      message_he: multiState.success_message_he || "",
+      revealFen: multiState.reveal_fen,
+      revealDiagonals: multiState.reveal_diagonals,
+    });
+  }
+
+  // WP23 items 13/16 rule 1: under the deferred-grading policy, any
+  // still-selected square outside the expected set is reported --
+  // exactly one, the earliest still-selected (by toggle order, i.e.
+  // `selected`'s own list order) -- *before* ever checking what's
+  // missing. Never reached under the old policy: a wrong click there
+  // is rejected at toggle time and can never enter `selected`.
+  if (config.deferred_grading) {
+    const extra = selected.filter((sq) => !expected.has(sq));
+    if (extra.length) {
+      const messageHe = multiSelectWrongClickMessageHe(config, multiSelectGradingFen(config), extra[0]);
+      return ok({ applied: true, completed: false, message_he: messageHe, selected });
+    }
+  }
 
   const sameSet = selectedSet.size === expected.size && [...expected].every((sq) => selectedSet.has(sq));
   if (sameSet) {
@@ -2044,6 +2309,8 @@ export function singleChoiceSubmit({ option_id: optionId }) {
       accepted_option_id: config.accepted,
       reveal_diagonal: config.reveal_diagonal || null,
       reveal_diagonals: config.reveal_diagonals || null,
+      answered_board_fen: config.answered_board_fen || null,
+      answered_last_move: config.answered_last_move || null,
     });
   }
 
@@ -2059,6 +2326,8 @@ export function singleChoiceSubmit({ option_id: optionId }) {
     accepted_option_id: config.accepted,
     reveal_diagonal: config.reveal_diagonal || null,
     reveal_diagonals: config.reveal_diagonals || null,
+    answered_board_fen: config.answered_board_fen || null,
+    answered_last_move: config.answered_last_move || null,
   });
 }
 
@@ -2079,8 +2348,23 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   if (turnIndex >= turns.length) return ok({ applied: false, step });
   const turn = turns[turnIndex];
   const fen = game.fen;
+  const branch = game.branch !== undefined ? game.branch : null;
 
-  const accepted = turn.accept.find((m) => m.from === fromSq && m.to === toSq);
+  // WP23 item 36: a turn gated behind an unrevealed "הצגת תשובה" is
+  // not yet playable server-side either -- the client already hides
+  // the board for this, this is just defense in depth.
+  if (turn.reveal_gate_prompt_he && !game.revealed) {
+    return ok({ applied: false, step });
+  }
+
+  // WP23 item 36: an entry tagged with `branches` is only a candidate
+  // when the game's own persisted `branch` (set once, by whichever
+  // turn-0 entry matched) is in that list -- every pre-existing entry
+  // has no `branches` key at all and is always a candidate, unchanged.
+  const candidates = turn.accept.filter(
+    (m) => branch === null || !("branches" in m) || m.branches.includes(branch)
+  );
+  const accepted = candidates.find((m) => m.from === fromSq && m.to === toSq);
   if (!accepted) {
     try {
       ce.applyMove(fen, fromSq, toSq, promotion || null);
@@ -2127,20 +2411,44 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   const replyKeepDiagonal = accepted.reply_keep_diagonal || null;
 
   const lastMove = opponentMove || { from: fromSq, to: toSq };
+  // WP23 item 36: a matched entry's own `branch` tag (turn 0 only, in
+  // practice) is persisted once and never overwritten by a later
+  // turn's own branch-agnostic entries (which carry no `branch` key at
+  // all).
+  const newBranch = "branch" in accepted ? accepted.branch : branch;
   const newGame = {
     fen: newFen, turn_index: newTurnIndex, completed: finished, last_move: lastMove,
     reveal_diagonal: replyKeepDiagonal,
+    branch: newBranch,
+    // WP23 item 36: the next turn's own reveal gate (if any) starts
+    // closed again -- carried forward as already-revealed only if the
+    // *same* turn index somehow repeats (it never does in practice).
+    revealed: false,
   };
   state.phase = { ...state.phase, guided: newGame };
   saveState();
 
   const nextTurn = newTurnIndex < turns.length ? turns[newTurnIndex] : null;
   const hints = config.hint_by_turn_he || [];
+  // WP23 item 36: mirror buildBootstrap's own branch/reveal-gate
+  // resolution for the *next* turn's instruction, so a live move shows
+  // exactly what a reload of the same state would.
+  let nextInstructionHe = null;
+  let nextRevealGate = null;
+  if (nextTurn) {
+    const byBranch = nextTurn.instruction_he_by_branch || {};
+    nextInstructionHe = byBranch[newBranch] !== undefined ? byBranch[newBranch] : nextTurn.instruction_he || null;
+    if (nextTurn.reveal_gate_prompt_he) {
+      nextInstructionHe = nextTurn.reveal_gate_prompt_he;
+      nextRevealGate = { promptHe: nextTurn.reveal_gate_prompt_he, revealed: false };
+    }
+  }
   return ok({
     applied: true, legal: true, fen: newFen, learnerFen, san: result.san,
     opponentMove, messageHe,
     turnIndex: newTurnIndex, totalTurns: turns.length, completed: finished,
-    nextInstructionHe: nextTurn ? nextTurn.instruction_he : null,
+    nextInstructionHe,
+    nextRevealGate,
     nextHintHe: newTurnIndex < hints.length ? hints[newTurnIndex] : null,
     // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
     nextTargetSquares: nextTurn ? nextTurn.target_squares || null : null,
@@ -2163,10 +2471,51 @@ export function guidedReset({ from_run: fromRun }) {
   }
 
   const newRun = currentRun + 1;
-  const newGame = { fen: config.fen, turn_index: 0, completed: false, last_move: null };
+  const newGame = {
+    fen: config.fen, turn_index: 0, completed: false, last_move: null,
+    // WP23 item 36: a full restart clears whichever branch was taken
+    // and re-closes any reveal gate.
+    branch: null, revealed: false,
+  };
   state.phase = { ...state.phase, guided: newGame, run: newRun, hint_unlocked: true };
   saveState();
   return ok({ applied: true, run: newRun, fen: newGame.fen });
+}
+
+// WP23 item 36: "pause on the resulting board for an unscored open
+// reflection... show הצגת תשובה... reveal the explanation and checker
+// arrows only when clicked" -- the one action that flips the current
+// turn's own `reveal_gate_prompt_he` open, never a move and never
+// scored. A turn with no reveal gate at all (every pre-existing
+// guided_game step) simply has nothing for this to do. Mirrors
+// app/curriculum_runner.py's `guided_reveal` route exactly.
+export function guidedReveal() {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "guided_game") return ok({ applied: false, step });
+
+  const game = state.phase.guided || seedPhaseState(step).guided;
+  const turnIndex = game.turn_index || 0;
+  const turns = config.turns;
+  if (turnIndex >= turns.length || !turns[turnIndex].reveal_gate_prompt_he) {
+    return ok({ applied: false, step });
+  }
+
+  const turn = turns[turnIndex];
+  const branch = game.branch !== undefined ? game.branch : null;
+  const answer = (turn.reveal_gate_answer_by_branch || {})[branch] || {};
+  state.phase = { ...state.phase, guided: { ...game, revealed: true } };
+  saveState();
+
+  return ok({
+    applied: true,
+    answerTextHe: answer.text_he || null,
+    answerDiagonals: answer.diagonals || null,
+    // WP23 item 36: see build_bootstrap's identical "once revealed"
+    // resolution -- the answer text itself becomes the turn's own
+    // displayed instruction from here on.
+    instructionHe: answer.text_he || null,
+  });
 }
 
 export function predict({ option_id: optionId }) {
