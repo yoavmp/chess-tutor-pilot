@@ -569,7 +569,12 @@ function aidContent(aidId) {
       // WP20 §D: a page can hand-list its own one arrow and/or red
       // outline circles directly -- mirrors
       // app/curriculum_runner.py's identical comment exactly.
-      if (page.arrow) {
+      // WP23B §A: a page can also hand-list *two or more* arrows at
+      // once via a plural "arrows" list -- mirrors
+      // app/curriculum_runner.py's identical comment exactly.
+      if (page.arrows) {
+        entry.arrows = page.arrows;
+      } else if (page.arrow) {
         entry.arrows = [page.arrow];
       }
       if (page.circles) {
@@ -1083,6 +1088,10 @@ export function buildBootstrap() {
       thenFound: Boolean(playState.then_found),
       thenFoundMessageHe: config.then_found_message_he,
       thenWrongMessageHe: config.then_wrong_message_he,
+      // WP23B §C.2: generalized from "intro" -- mirrors
+      // app/curriculum_runner.py's identical comment exactly.
+      cardBoardFens: config.card_board_fens || null,
+      cardLastMoves: config.card_last_moves || null,
     };
   } else if (kind === "piece_inspector") {
     const required = config.required_squares || [];

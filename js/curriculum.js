@@ -1195,9 +1195,17 @@ import { postLesson as localPostLesson } from "./local_api.js";
           if (idx === content.samplePieceCardIndex) showSamplePiece();
           else clearSamplePiece();
         }
-        if (!content.demoSquare) return;
-        if (idx === content.demoSquareCardIndex) showDemoMark(content.demoSquare);
-        else clearDemoMark();
+        if (content.demoSquare) {
+          if (idx === content.demoSquareCardIndex) showDemoMark(content.demoSquare);
+          else clearDemoMark();
+        }
+        // WP23B §C.1: mirrors app/static/js/curriculum.js's identical
+        // comment exactly -- a latent gap this also fixes.
+        if (content.cardRevealDiagonals && !introSquares) {
+          B.clearArrow(built.boardDiv);
+          const diagonal = content.cardRevealDiagonals[String(idx)];
+          if (diagonal) B.drawArrow(built.boardDiv, allDomSquares(), diagonal.from, diagonal.to);
+        }
       },
       onLastReached: function () {
         findUnlocked = true;
@@ -2029,6 +2037,19 @@ import { postLesson as localPostLesson } from "./local_api.js";
     let completed = !!content.completed;
     let viewed = !!content.viewed;
     let viewedSent = viewed;
+    // WP23B §B: mirrors app/static/js/curriculum.js's identical comment
+    // exactly.
+    let cardIdx = viewed ? content.cardsHe.length - 1 : 0;
+    function isOnLastCard() {
+      return cardIdx === content.cardsHe.length - 1;
+    }
+    let hintBtn = null;
+    let submitBtn = null;
+    function updateGateVisibility() {
+      const onLast = isOnLastCard();
+      if (submitBtn) submitBtn.hidden = completed || !onLast;
+      if (hintBtn) hintBtn.hidden = !onLast;
+    }
 
     function redrawSelection() {
       B.clearCues(squares);
@@ -2056,8 +2077,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     const pager = buildPager(content.cardsHe, {
       startAtLast: viewed,
+      onCardChange: function (idx) {
+        cardIdx = idx;
+        updateGateVisibility();
+      },
       onLastReached: function () {
         viewed = true;
+        updateGateVisibility();
         if (!viewedSent) {
           viewedSent = true;
           markViewed(step);
@@ -2070,7 +2096,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.insertBefore(pager, built.bishop);
 
     if (content.hintHe) {
-      const hintBtn = document.createElement("button");
+      hintBtn = document.createElement("button");
       hintBtn.type = "button";
       hintBtn.className = "secondary-button";
       hintBtn.textContent = "רמז";
@@ -2096,16 +2122,17 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(feedback);
 
     const actions = lessonActions();
-    const submitBtn = document.createElement("button");
+    submitBtn = document.createElement("button");
     submitBtn.type = "button";
     submitBtn.className = "secondary-button";
     submitBtn.textContent = "סיימתי";
-    submitBtn.hidden = completed;
+    updateGateVisibility();
 
     const continueBtn = primaryButton("המשך לשלב הבא");
     continueBtn.hidden = !completed || !viewed;
 
     submitBtn.addEventListener("click", async function () {
+      if (!isOnLastCard()) return;
       submitBtn.disabled = true;
       const result = await postLesson("/session/" + num + "/lesson/multiselect/submit", {});
       submitBtn.disabled = false;
@@ -2135,7 +2162,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(actions);
 
     built.boardDiv.addEventListener("click", function (event) {
-      if (completed) return;
+      if (completed || !isOnLastCard()) return;
       const btn = event.target.closest(".square");
       if (!btn) return;
       const square = btn.dataset.square;
@@ -2709,6 +2736,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const gateIdx = content.gateControlsUntilCardIndex;
     let cardIdx = alreadyUnlocked ? content.cardsHe.length - 1 : 0;
     let attempted = !!content.attempted;
+    // WP23B §C.2: mirrors app/static/js/curriculum.js's identical
+    // comment exactly -- guards against the pager's synchronous first
+    // callback firing before `squares`/`render` exist yet.
+    let boardReady = false;
     // Declared (not yet built) before the pager below -- its own
     // `setSpeak()` call renders synchronously, which can fire
     // `onCardChange` (and so `updateControlsVisibility`) before either
@@ -2727,6 +2758,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         cardIdx = idx;
         registerAidUnlock(step, idx);
         updateControlsVisibility();
+        updateBoardForCard(idx);
         if (alreadyUnlocked || terminal) return;
         if (content.previewCardIndex !== undefined && content.previewCardIndex !== null) {
           previewOnly = idx === content.previewCardIndex;
@@ -2737,6 +2769,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
           locked = false;
           previewOnly = false;
         }
+        updateBoardForCard(cardIdx);
         if (!viewedSent) {
           viewedSent = true;
           markViewed(step);
@@ -2820,6 +2853,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     built.panel.appendChild(actions);
 
     const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
+    boardReady = true;
     let focusSquare = "a1";
 
     function clearLastMoveCues() {
@@ -2846,6 +2880,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
       clearLastMoveCues();
       paintLastMove();
+    }
+
+    // WP23B §C.2: mirrors app/static/js/curriculum.js's identical
+    // comment exactly.
+    function updateBoardForCard(idx) {
+      if (!boardReady) return;
+      const preview = content.cardBoardFens && content.cardBoardFens[String(idx)];
+      if (locked && preview) {
+        fen = preview;
+        lastMove = (content.cardLastMoves && content.cardLastMoves[String(idx)]) || null;
+      } else {
+        fen = content.fen;
+        lastMove = content.lastMove || null;
+      }
+      render();
     }
 
     function redrawCues() {
@@ -3144,7 +3193,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     });
 
     B.setRovingFocus(squares, focusSquare);
-    render();
+    updateBoardForCard(cardIdx);
     if (content.completed) drawRevealDiagonal();
     if (terminal) drawTerminalArrow();
   }
