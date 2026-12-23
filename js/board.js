@@ -878,6 +878,39 @@ window.ChessTutorBoard = (function () {
     });
   }
 
+  // WP24 §G ("rule of the square"): a translucent square region spanning
+  // from a pawn's own square to a diagonal corner on the promotion rank.
+  // Mirrors app/static/js/board.js's `drawSquareRegion` exactly.
+  function drawSquareRegion(container, squares, fromSquare, toSquare, keepExisting) {
+    if (!keepExisting) clearSquareRegion(container);
+    const fromBtn = squareButton(squares, fromSquare);
+    const toBtn = squareButton(squares, toSquare);
+    if (!fromBtn || !toBtn) return;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const containerRect = container.getBoundingClientRect();
+    const fromRect = fromBtn.getBoundingClientRect();
+    const toRect = toBtn.getBoundingClientRect();
+    const left = Math.min(fromRect.left, toRect.left) - containerRect.left;
+    const right = Math.max(fromRect.right, toRect.right) - containerRect.left;
+    const top = Math.min(fromRect.top, toRect.top) - containerRect.top;
+    const bottom = Math.max(fromRect.bottom, toRect.bottom) - containerRect.top;
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "board-region-overlay");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 " + containerRect.width + " " + containerRect.height);
+    svg.innerHTML =
+      '<rect x="' + left + '" y="' + top + '" width="' + (right - left) + '" height="' + (bottom - top) +
+      '" class="board-region-shape"/>';
+    container.appendChild(svg);
+    return svg;
+  }
+
+  function clearSquareRegion(container) {
+    container.querySelectorAll(".board-region-overlay").forEach(function (el) {
+      el.remove();
+    });
+  }
+
   function emitStandaloneNotationOpen(token) {
     actionLog.push({ instanceId: null, mode: "notation", type: "notation_open", token: token, t: Date.now() });
   }
@@ -912,6 +945,8 @@ window.ChessTutorBoard = (function () {
     clearArrow: clearArrow,
     drawCircles: drawCircles,
     clearCircles: clearCircles,
+    drawSquareRegion: drawSquareRegion,
+    clearSquareRegion: clearSquareRegion,
     pieceImageUrl: pieceImageUrl,
   };
 })();

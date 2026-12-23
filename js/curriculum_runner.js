@@ -18,6 +18,9 @@ const STORAGE_KEY_CHAPTER1 = "chessTutorPilotState";
 const STORAGE_KEY_CHAPTER2 = "chessTutorPilotState_chapter2";
 // WP22: Chapter 3 gets its own distinct key, same rationale as Chapter 2's.
 const STORAGE_KEY_CHAPTER3 = "chessTutorPilotState_chapter3";
+// WP24: Chapter 4 gets its own distinct key, same rationale as Chapter
+// 2's/Chapter 3's.
+const STORAGE_KEY_CHAPTER4 = "chessTutorPilotState_chapter4";
 // WP14 item 10: which chapter was active most recently -- app.js's own
 // startLesson() consults this first (falling back to its original
 // chapter1-then-chapter2-progress heuristic when absent), so that a
@@ -324,6 +327,14 @@ function multiSelectGradingFen(config) {
 function multiSelectWrongClickMessageHe(config, gradingFen, square) {
   const override = (config.wrong_click_message_he_by_square || {})[square];
   if (override !== undefined) return override;
+  // WP24 §B item 1: a templated fallback (a literal "{square}"
+  // placeholder) for a task about a piece's own legal destinations
+  // rather than an attacker/defender count -- mirrors
+  // app/curriculum_runner.py's identical `wrong_click_message_he_template`
+  // field exactly.
+  if (config.wrong_click_message_he_template) {
+    return config.wrong_click_message_he_template.replace("{square}", square);
+  }
   const occupant = ce.pieceAt(gradingFen, square);
   if (!occupant) return config.empty_click_message_he || "זו לא משבצת רלוונטית לתרגיל הזה.";
   const { type: pieceType, color } = occupant;
@@ -548,6 +559,12 @@ function aidContent(aidId) {
           boardFen = seededPlayFen(source);
           lastMove = preMovesLastMove(source);
         }
+      } else if (source.kind === "multi_select") {
+        // WP24: a multi_select source's own authored start state (its
+        // own `fen`, like play_task's/guided_game's) -- mirrors
+        // app/curriculum_runner.py's identical branch exactly.
+        boardFen = source.fen;
+        lastMove = source.last_move || null;
       } else if (page.card_index !== undefined && page.card_index !== null) {
         const key = String(page.card_index);
         boardFen = (source.card_board_fens || {})[key] || source.board_fen;
@@ -640,6 +657,10 @@ function earlierChapterData() {
   if (!allCurriculumData) return [];
   if (activeChapter === "chapter2") return [allCurriculumData];
   if (activeChapter === "chapter3") return [allCurriculumData, allCurriculumData.chapter2];
+  // WP24: Chapter 4 inherits all three earlier chapters' aids.
+  if (activeChapter === "chapter4") {
+    return [allCurriculumData, allCurriculumData.chapter2, allCurriculumData.chapter3];
+  }
   return [];
 }
 
@@ -735,9 +756,16 @@ function saveState() {
 export function init(curriculumData, chapter = "chapter1") {
   allCurriculumData = curriculumData;
   activeChapter = chapter;
-  cur = chapter === "chapter2" ? curriculumData.chapter2 : chapter === "chapter3" ? curriculumData.chapter3 : curriculumData;
+  cur =
+    chapter === "chapter2" ? curriculumData.chapter2 :
+    chapter === "chapter3" ? curriculumData.chapter3 :
+    chapter === "chapter4" ? curriculumData.chapter4 :
+    curriculumData;
   storageKey =
-    chapter === "chapter2" ? STORAGE_KEY_CHAPTER2 : chapter === "chapter3" ? STORAGE_KEY_CHAPTER3 : STORAGE_KEY_CHAPTER1;
+    chapter === "chapter2" ? STORAGE_KEY_CHAPTER2 :
+    chapter === "chapter3" ? STORAGE_KEY_CHAPTER3 :
+    chapter === "chapter4" ? STORAGE_KEY_CHAPTER4 :
+    STORAGE_KEY_CHAPTER1;
   state = loadState();
   // WP12 #3: a retired checkpoint (e.g. the removed knight
   // introduction) resolves transparently to its replacement, persisted
@@ -784,6 +812,15 @@ export function hasChapter2Progress() {
 export function hasChapter3Progress() {
   try {
     return sessionStorage.getItem(STORAGE_KEY_CHAPTER3) !== null;
+  } catch {
+    return false;
+  }
+}
+
+// WP24: see hasChapter2Progress's identical comment.
+export function hasChapter4Progress() {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY_CHAPTER4) !== null;
   } catch {
     return false;
   }
@@ -857,6 +894,7 @@ export function buildBootstrap() {
       chapterRegistryEntry("chapter1", "פרק 1", allCurriculumData),
       chapterRegistryEntry("chapter2", "פרק 2", (allCurriculumData || {}).chapter2),
       chapterRegistryEntry("chapter3", "פרק 3", (allCurriculumData || {}).chapter3),
+      chapterRegistryEntry("chapter4", "פרק 4", (allCurriculumData || {}).chapter4),
     ],
   };
 
@@ -910,6 +948,11 @@ export function buildBootstrap() {
       // this step has been satisfied.
       if (config.found_reveal_diagonals) {
         content.foundRevealDiagonals = (phase.intro || {}).found ? config.found_reveal_diagonals : null;
+      }
+      // WP24 §G item 1: the rule-of-the-square overlay, same found-
+      // gated shape as the diagonal arrows above.
+      if (config.found_reveal_square_region) {
+        content.foundRevealSquareRegion = (phase.intro || {}).found ? config.found_reveal_square_region : null;
       }
     }
     if ("demo_square" in config) {
@@ -1132,6 +1175,9 @@ export function buildBootstrap() {
       revealDiagonal: answered ? config.reveal_diagonal || null : null,
       // WP22 §I item 1: a plural sibling of the field above.
       revealDiagonals: answered ? config.reveal_diagonals || null : null,
+      // WP24 §G: the rule-of-the-square overlay, same withheld-until-
+      // answered convention.
+      revealSquareRegion: answered ? config.reveal_square_region || null : null,
       // WP23 item 1: swap to the actual post-move board once answered
       // (e.g. "show the knight physically on c6, b8 empty") --
       // regardless of which option was chosen, same withheld-until-
@@ -1218,6 +1264,8 @@ export function buildBootstrap() {
       // current turn -- persisted on `game` so a reload between turns
       // still shows it. Mirrors app/curriculum_runner.py exactly.
       revealDiagonal: game.reveal_diagonal || null,
+      // WP24 §G/§H: the sticky square-region overlay.
+      revealSquareRegion: game.reveal_square_region || null,
       hintHe: turnIndex < hints.length ? hints[turnIndex] : null,
       run: typeof phase.run === "number" ? phase.run : 1,
       viewed: Boolean(phase.viewed),
@@ -1459,6 +1507,8 @@ export function findSquare({ square }) {
     found_reveal_diagonal: correct && !thenFind ? config.found_reveal_diagonal || null : null,
     // WP22 §G item 1: see app/curriculum_runner.py's identical plural field.
     found_reveal_diagonals: correct && !thenFind ? config.found_reveal_diagonals || null : null,
+    // WP24 §G item 1: see app/curriculum_runner.py's identical field.
+    found_reveal_square_region: correct && !thenFind ? config.found_reveal_square_region || null : null,
   });
 }
 
@@ -1908,6 +1958,22 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       terminalMessageDirect = accept.fallback_message_he || "";
       terminalConsequenceSequence = mateCheck.checkmate ? revealMoveSequence(newFen, [mating]) : [];
     }
+  } else if (accept.type === "prevent_mate_search") {
+    // WP24 §D/§H ("every legal defense against actual mate in at most
+    // N White moves"): mirrors app/curriculum_runner.py's identically-
+    // named branch exactly -- searches (via ce.forcedMateLine) rather
+    // than checking a single named mating_move, so every genuine
+    // defense completes the task without being individually named. A
+    // move that still allows a forced mate demonstrates the engine's
+    // own shortest such line as its refutation.
+    const mateLine = ce.forcedMateLine(newFen, accept.max_white_moves || 1);
+    if (mateLine === null) {
+      completed = true;
+    } else {
+      terminalReason = "prevent_mate_retry";
+      terminalMessageDirect = accept.fallback_message_he || "";
+      terminalConsequenceSequence = revealMoveSequence(newFen, mateLine);
+    }
   } else {
     completed = true;
     // WP13: a matched "exact" move's own per-move override takes
@@ -2318,6 +2384,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
       accepted_option_id: config.accepted,
       reveal_diagonal: config.reveal_diagonal || null,
       reveal_diagonals: config.reveal_diagonals || null,
+      reveal_square_region: config.reveal_square_region || null,
       answered_board_fen: config.answered_board_fen || null,
       answered_last_move: config.answered_last_move || null,
     });
@@ -2335,6 +2402,7 @@ export function singleChoiceSubmit({ option_id: optionId }) {
     accepted_option_id: config.accepted,
     reveal_diagonal: config.reveal_diagonal || null,
     reveal_diagonals: config.reveal_diagonals || null,
+    reveal_square_region: config.reveal_square_region || null,
     answered_board_fen: config.answered_board_fen || null,
     answered_last_move: config.answered_last_move || null,
   });
@@ -2418,6 +2486,10 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   // app/curriculum_runner.py's identical fields exactly.
   const revealDiagonals = accepted.reveal_diagonals || null;
   const replyKeepDiagonal = accepted.reply_keep_diagonal || null;
+  // WP24 §G/§H ("rule of the square"): mirrors
+  // app/curriculum_runner.py's identical field pair exactly.
+  const revealSquareRegion = accepted.reveal_square_region || null;
+  const replyKeepSquareRegion = accepted.reply_keep_square_region || null;
 
   const lastMove = opponentMove || { from: fromSq, to: toSq };
   // WP23 item 36: a matched entry's own `branch` tag (turn 0 only, in
@@ -2428,6 +2500,7 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   const newGame = {
     fen: newFen, turn_index: newTurnIndex, completed: finished, last_move: lastMove,
     reveal_diagonal: replyKeepDiagonal,
+    reveal_square_region: replyKeepSquareRegion,
     branch: newBranch,
     // WP23 item 36: the next turn's own reveal gate (if any) starts
     // closed again -- carried forward as already-revealed only if the
@@ -2465,6 +2538,8 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     // WP19 #17.
     revealDiagonals,
     replyKeepDiagonal,
+    revealSquareRegion,
+    replyKeepSquareRegion,
   });
 }
 

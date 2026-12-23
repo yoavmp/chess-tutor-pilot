@@ -283,6 +283,24 @@
   opacity: 0.85;
 }
 
+/* WP24 §G ("rule of the square"). Mirrors app/static/css/board.css exactly. */
+.board-region-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.board-region-shape {
+  fill: var(--target);
+  fill-opacity: 0.16;
+  stroke: var(--target);
+  stroke-width: 2px;
+  stroke-opacity: 0.6;
+}
+
 /* WP6 A1: legible on both square colors (a light halo behind a dark
    glyph reads on the light *and* the dark square fill), responsive to
    the board's own scaled-up size, and layered above a piece glyph or

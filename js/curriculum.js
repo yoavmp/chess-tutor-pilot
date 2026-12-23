@@ -1260,6 +1260,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
           B.drawArrow(built.boardDiv, domSquares(), d.from, d.to);
         });
       }
+      // WP24 §G item 1: the rule-of-the-square overlay, same once-found
+      // gating as the arrow reveals above.
+      function showFoundRevealSquareRegion(region) {
+        if (region) {
+          B.drawSquareRegion(built.boardDiv, domSquares(), region.from, region.to);
+        }
+      }
       function submitFind(square) {
         if (!findUnlocked || alreadyFound || !square) return;
         postLesson("/session/" + num + "/lesson/find", { square: square }).then(function (result) {
@@ -1292,6 +1299,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
             // WP13: the live response carries its own reveal data.
             showFoundRevealDiagonal(result.json.found_reveal_diagonal);
             showFoundRevealDiagonals(result.json.found_reveal_diagonals);
+            showFoundRevealSquareRegion(result.json.found_reveal_square_region);
           } else if (!result.json.correct) {
             playSound("corrective");
           }
@@ -1302,6 +1310,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         if (foundBtn) foundBtn.classList.add("is-selected");
         showFoundRevealDiagonal(content.foundRevealDiagonal);
         showFoundRevealDiagonals(content.foundRevealDiagonals);
+        showFoundRevealSquareRegion(content.foundRevealSquareRegion);
       } else if (alreadyFound && content.findFile) {
         Object.keys(domSquares())
           .filter(function (sq) {
@@ -1313,6 +1322,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
           });
         showFoundRevealDiagonal(content.foundRevealDiagonal);
         showFoundRevealDiagonals(content.foundRevealDiagonals);
+        showFoundRevealSquareRegion(content.foundRevealSquareRegion);
       }
       built.boardDiv.addEventListener("click", function (event) {
         const btn = event.target.closest(".square");
@@ -2232,6 +2242,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
       (content.revealDiagonals || []).forEach(function (d, i) {
         B.drawArrow(built.boardDiv, boardSquares, d.from, d.to, i > 0 || Boolean(content.revealDiagonal));
       });
+      // WP24 §G: the rule-of-the-square overlay, same withheld-until-
+      // answered convention.
+      if (content.revealSquareRegion) {
+        B.drawSquareRegion(built.boardDiv, boardSquares, content.revealSquareRegion.from, content.revealSquareRegion.to);
+      }
     }
 
     // WP14 items 12-13: the question lives in the bishop bubble,
@@ -2307,6 +2322,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
               B.drawArrow(built.boardDiv, boardSquares, d.from, d.to, i > 0 || Boolean(result.json.reveal_diagonal));
             });
           }
+          if (result.json.reveal_square_region && boardSquares) {
+            B.drawSquareRegion(
+              built.boardDiv, boardSquares, result.json.reveal_square_region.from, result.json.reveal_square_region.to
+            );
+          }
           updateContinueVisibility();
         });
       });
@@ -2347,6 +2367,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // WP19 #17: the one fork-reveal arrow still relevant to the
     // current turn -- null for every pre-existing guided_game step.
     let revealDiagonal = content.revealDiagonal || null;
+    // WP24 §G/§H: the sticky rule-of-the-square overlay -- null for
+    // every pre-existing guided_game step.
+    let revealSquareRegion = content.revealSquareRegion || null;
     let completed = !!content.completed;
     let viewed = !!content.viewed;
     let viewedSent = viewed;
@@ -2500,6 +2523,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
       paintLastMove();
       paintTargetSquares();
+      if (revealSquareRegion) {
+        B.drawSquareRegion(built.boardDiv, squares, revealSquareRegion.from, revealSquareRegion.to);
+      }
       if (revealDiagonal) B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to);
     }
     render();
@@ -2545,6 +2571,13 @@ import { postLesson as localPostLesson } from "./local_api.js";
       (body.revealDiagonals || []).forEach(function (diag, i) {
         B.drawArrow(built.boardDiv, squares, diag.from, diag.to, i > 0);
       });
+      // WP24 §G/§H: shown the instant the learner's own move renders,
+      // same as revealDiagonals above -- re-derived for the pawn's new
+      // square each turn.
+      if (body.revealSquareRegion) {
+        revealSquareRegion = body.revealSquareRegion;
+        B.drawSquareRegion(built.boardDiv, squares, body.revealSquareRegion.from, body.revealSquareRegion.to);
+      }
       const learnerDone = playSoundToEnd(learnerCue);
 
       if (!body.opponentMove) {
@@ -2563,6 +2596,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       // the generic opponent-move arrow every other guided_game step
       // still draws by default.
       revealDiagonal = body.replyKeepDiagonal || null;
+      revealSquareRegion = body.replyKeepSquareRegion || null;
       render();
       if (!body.replyKeepDiagonal) {
         B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
@@ -2571,8 +2605,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
       return Promise.all([learnerDone, opponentDone]);
     }
 
-    async function submitMove(fromSq, toSq) {
-      const result = await postLesson("/session/" + num + "/lesson/guided/move", { from: fromSq, to: toSq });
+    async function submitMove(fromSq, toSq, promotion) {
+      const result = await postLesson(
+        "/session/" + num + "/lesson/guided/move",
+        { from: fromSq, to: toSq, promotion: promotion || null }
+      );
       if (handledStale(result)) return;
       // WP14 item 32: a legal-but-wrong-task move (handled below, via
       // `wrongTask`) and a genuinely illegal destination are distinct
@@ -2635,7 +2672,22 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (selected) {
         const from = selected;
         deselect();
-        submitMove(from, square);
+        // WP24 §G/§H: mirrors app/static/js/curriculum.js's identical
+        // addition exactly -- guided_game has no server-computed
+        // legal-destinations map to carry a `promotion` flag, so a
+        // pawn reaching the back rank is detected directly from the
+        // board itself.
+        const destRank = square[1];
+        if (destRank === "1" || destRank === "8") {
+          const movingPiece = B.parseFenBoard(fen)[from];
+          if (movingPiece && movingPiece.type.toUpperCase() === "P") {
+            B.openPromotionModal(movingPiece.color, function (code) {
+              submitMove(from, square, code);
+            });
+            return;
+          }
+        }
+        submitMove(from, square, null);
       }
     }
 

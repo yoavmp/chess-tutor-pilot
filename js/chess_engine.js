@@ -294,6 +294,53 @@ export function pieceBeyond(fen, attackerSquare, throughSquare) {
   return null;
 }
 
+// WP24 §D/§H ("prevent_mate_search"): whether the side to move in `fen`
+// (always White in this app's own usage) has a forced mate within
+// `maxWhiteMoves` of its own moves against every reply -- and if so,
+// one concrete line demonstrating it (a flat array of
+// {from, to, promotion} move dicts, alternating sides, ending in
+// checkmate), or null if no such forced mate exists. Mirrors
+// app/chess_engine.py's `forced_mate_line` exactly -- a small,
+// explicitly depth-bounded search (1 or 2 in practice), not a general
+// chess engine. Builds a fresh `Chess` instance per branch (no
+// move()/undo() mutation) to match this file's own existing style.
+export function forcedMateLine(fen, maxWhiteMoves) {
+  function solve(currentFen, movesLeft) {
+    const chess = board(currentFen);
+    if (chess.isCheckmate()) return [];
+    if (movesLeft === 0) return null;
+    const moves = chess.moves({ verbose: true });
+    for (const mv of moves) {
+      const next = board(currentFen);
+      next.move({ from: mv.from, to: mv.to, promotion: mv.promotion || undefined });
+      if (next.isCheckmate()) {
+        return [{ from: mv.from, to: mv.to, promotion: mv.promotion || null }];
+      }
+      const replies = next.moves({ verbose: true });
+      if (!replies.length) continue; // stalemate -- this try does not force mate
+      let ok = true;
+      let firstContinuation = null;
+      for (const reply of replies) {
+        const afterReply = board(next.fen());
+        afterReply.move({ from: reply.from, to: reply.to, promotion: reply.promotion || undefined });
+        const sub = solve(afterReply.fen(), movesLeft - 1);
+        if (sub === null) {
+          ok = false;
+          break;
+        }
+        if (firstContinuation === null) {
+          firstContinuation = [{ from: reply.from, to: reply.to, promotion: reply.promotion || null }].concat(sub);
+        }
+      }
+      if (ok) {
+        return [{ from: mv.from, to: mv.to, promotion: mv.promotion || null }].concat(firstContinuation);
+      }
+    }
+    return null;
+  }
+  return solve(fen, maxWhiteMoves);
+}
+
 export function applyMove(fen, fromSquare, toSquare, promotion = null) {
   const chess = board(fen);
 
