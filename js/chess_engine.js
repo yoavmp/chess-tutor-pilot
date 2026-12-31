@@ -307,7 +307,9 @@ export function pieceBeyond(fen, attackerSquare, throughSquare) {
 export function forcedMateLine(fen, maxWhiteMoves) {
   function solve(currentFen, movesLeft) {
     const chess = board(currentFen);
-    if (chess.isCheckmate()) return [];
+    // A side to move that is itself checkmated has no legal move, so the
+    // loop below falls through to null: being mated is never reported as
+    // a forced mate *for* that side.
     if (movesLeft === 0) return null;
     const moves = chess.moves({ verbose: true });
     for (const mv of moves) {
@@ -316,6 +318,8 @@ export function forcedMateLine(fen, maxWhiteMoves) {
       if (next.isCheckmate()) {
         return [{ from: mv.from, to: mv.to, promotion: mv.promotion || null }];
       }
+      // Not mate on the last available move: no reply can help.
+      if (movesLeft === 1) continue;
       const replies = next.moves({ verbose: true });
       if (!replies.length) continue; // stalemate -- this try does not force mate
       let ok = true;

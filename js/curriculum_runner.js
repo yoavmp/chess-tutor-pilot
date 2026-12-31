@@ -170,11 +170,36 @@ function seedPhaseState(step) {
         // WP23 item 36: whether the current turn's own reveal gate (if
         // it has one) has been clicked open yet -- see guidedReveal.
         revealed: false,
+        ...guidedSeedMarker(config),
       },
       run: 1, viewed: false, hint_unlocked: false,
     };
   }
   return {};
+}
+
+// WP24C: a guided_game that names a `state_version` stamps it on its
+// own saved state, so a save made against an older script of the same
+// step is recognised by `phaseMatchesConfig` and reopened. Mirrors
+// app/curriculum_runner.py's `_guided_seed_marker`.
+function guidedSeedMarker(config) {
+  return config.state_version ? { state_version: config.state_version } : {};
+}
+
+// WP24C: does this saved phase still fit the step's current config?
+// Mirrors the two WP24C cases of app/curriculum_runner.py's
+// `_phase_matches_config` (a tab left open across a deploy keeps its
+// sessionStorage state): a step that changed kind, and a guided_game
+// whose script was rewritten.
+function phaseMatchesConfig(step, phase) {
+  const config = cur.STEPS[step];
+  if (!config || !phase) return true;
+  if (config.kind === "play_task" && !phase.play) return !("guided" in phase);
+  if (config.kind === "guided_game") {
+    if (!phase.guided) return !("play" in phase);
+    if (config.state_version) return phase.guided.state_version === config.state_version;
+  }
+  return true;
 }
 
 // WP10 #15: the learner's own queen is 'Q' or 'q' depending on this
@@ -268,9 +293,11 @@ function castlingArrows(config) {
 // inside `arrows`/`lastMove` have no underscore to convert, so only
 // each frame's own two renamed keys need touching. Mirrors
 // app/curriculum_runner.py's `_camelize_pager` exactly.
-function camelizePager(pager) {
+function camelizePager(pager, orientation = null) {
   if (!pager) return null;
   return {
+    // WP24C item 2: every frame keeps the learner's own viewpoint.
+    orientation,
     frames: pager.frames.map(function (frame) {
       return {
         fen: frame.fen,
@@ -379,6 +406,8 @@ function terminalMessageHe(config, terminal, fen, piece, square, attacker = null
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
   if (terminal === "max_white_moves_reached") return config.max_white_moves_message_he;
+  if (terminal === "learner_mated") return config.learner_mated_message_he;
+  if (terminal === "draw") return config.draw_message_he || config.stalemate_message_he;
   if (terminal === "no_mate") {
     // WP22 §A item 5: a move-specific override (e.g. Qxe5+, whose
     // resulting king has zero legal escape squares) takes priority
@@ -858,6 +887,10 @@ export function init(curriculumData, chapter = "chapter1") {
     state.step = redirects[state.step];
     saveState();
   }
+  if (!phaseMatchesConfig(state.step, state.phase)) {
+    state.phase = seedPhaseState(state.step);
+    saveState();
+  }
   // WP14 item 10: every entry into a chapter (an ordinary resume, the
   // chapter picker, or a tester-menu jump) keeps this marker current.
   try {
@@ -933,6 +966,134 @@ function bad(message) {
 }
 
 // --- Read-only bootstrap for the entry page -----------------------------
+
+// The full client content of a guided_game at its saved position --
+// shared by buildBootstrap and by every staged response (WP24C), so the
+// two can never disagree. Mirrors app/curriculum_runner.py's
+// `_guided_content`.
+function guidedContent(step, config, phase) {
+  const game = phase.guided || seedPhaseState(step).guided;
+  const turnIndex = game.turn_index || 0;
+  const turns = config.turns;
+  const currentTurn = turnIndex < turns.length ? turns[turnIndex] : null;
+  const hints = config.hint_by_turn_he || [];
+  // WP23 item 36: a turn can carry a branch-specific instruction
+  // (e.g. "double check" vs "rook check" explanation, depending on
+  // which first move was actually played) -- falls back to the
+  // turn's own plain `instruction_he` for every pre-existing
+  // guided_game step, which never sets `instruction_he_by_branch`.
+  const branch = game.branch !== undefined ? game.branch : null;
+  const revealed = Boolean(game.revealed);
+  let instructionHe = null;
+  if (currentTurn) {
+    const byBranch = currentTurn.instruction_he_by_branch || {};
+    instructionHe = byBranch[branch] !== undefined ? byBranch[branch] : currentTurn.instruction_he || null;
+  }
+  // WP23 item 36: an unscored, open reflection gate -- the turn's
+  // own actionable instruction (and any branch-specific reveal
+  // arrows) stay hidden behind "הצגת תשובה" until the learner clicks
+  // it (see guidedReveal). A turn with no `reveal_gate_prompt_he`
+  // has no gate at all -- `revealGate` is simply null, and
+  // `instructionHe` above is used unchanged.
+  let revealGate = null;
+  if (currentTurn && currentTurn.reveal_gate_prompt_he && !revealed) {
+    instructionHe = currentTurn.reveal_gate_prompt_he;
+    revealGate = { promptHe: currentTurn.reveal_gate_prompt_he, revealed: false };
+  } else if (currentTurn && currentTurn.reveal_gate_prompt_he) {
+    // WP23 item 36: once revealed, the branch-specific answer
+    // (explanation + the actionable prompt that follows it, one
+    // combined string) becomes the turn's own displayed instruction,
+    // so a reload right after reveal shows the identical text with
+    // no extra round trip, and the board unlocks for the real move.
+    const answer = (currentTurn.reveal_gate_answer_by_branch || {})[branch] || {};
+    instructionHe = answer.text_he;
+    revealGate = {
+      promptHe: currentTurn.reveal_gate_prompt_he, revealed: true,
+      answerTextHe: answer.text_he, answerDiagonals: answer.diagonals,
+    };
+  }
+  const content = {
+    fen: game.fen,
+    completed: Boolean(game.completed),
+    turnIndex,
+    totalTurns: turns.length,
+    instructionHe,
+    // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
+    targetSquares: currentTurn ? currentTurn.target_squares || null : null,
+    // WP24B item 14: a static arrow shown for as long as the current
+    // turn names one -- cleared the moment a later turn's own entry
+    // simply doesn't set it, exactly like targetSquares above.
+    displayArrow: currentTurn ? currentTurn.display_arrow || null : null,
+    lastMove: game.last_move || null,
+    // WP19 #17: the one fork-reveal arrow still relevant to the
+    // current turn -- persisted on `game` so a reload between turns
+    // still shows it. Mirrors app/curriculum_runner.py exactly.
+    revealDiagonal: game.reveal_diagonal || null,
+    // WP24 §G/§H: the sticky square-region overlay.
+    revealSquareRegion: game.reveal_square_region || null,
+    hintHe: turnIndex < hints.length ? hints[turnIndex] : null,
+    run: typeof phase.run === "number" ? phase.run : 1,
+    viewed: Boolean(phase.viewed),
+    hintUnlocked: Boolean(phase.hint_unlocked),
+    // WP23 item 35: suppress the generic "**נסו בעצמכם**. "
+    // instruction prefix for this one step -- scoped via a step-
+    // level flag, every other guided_game step unaffected.
+    noTryYourselfPrefix: Boolean(config.no_try_yourself_prefix),
+    // WP23 item 36: whether this turn is still gated behind an
+    // unrevealed "הצגת תשובה" -- locks the board client-side until
+    // it is clicked.
+    revealGate,
+    // WP24B item 25: an unscored board pager shown once the whole
+    // guided_game is solved, walking back through a hypothetical
+    // alternative line -- never re-applied to game.fen itself, which
+    // stays the real solved position. Persisted on `game` so a
+    // reload after completion still shows it; null for every step
+    // without one.
+    postSuccessPager: camelizePager(game.post_success_pager, learnerColorOf(step)),
+  };
+  return Object.assign(content, guidedStageContent(step, config, game, currentTurn));
+}
+
+// WP24C: everything the staged guided_game mechanisms add to the
+// ordinary per-turn content, all derived from the saved game. Mirrors
+// app/curriculum_runner.py's `_guided_stage_content`.
+function guidedStageContent(step, config, game, currentTurn) {
+  const turn = currentTurn || {};
+  let stage = null;
+  if (turn.kind === "continue") {
+    stage = {
+      kind: "continue",
+      // null waits for the learner's own "הבא"; a number plays on by
+      // itself after that many milliseconds of reading time.
+      autoMs: turn.auto_ms !== undefined ? turn.auto_ms : null,
+      labelHe: turn.continue_label_he || "הבא",
+    };
+  } else if (turn.kind === "find") {
+    stage = { kind: "find" };
+  } else if (turn.kind === "choice") {
+    stage = {
+      kind: "choice",
+      options: turn.options,
+      reasons: turn.reasons,
+      reasonPromptHe: turn.reason_prompt_he || null,
+      chosenMove: game.choice_move || null,
+    };
+  }
+  const out = {
+    stage,
+    displayArrows: turn.display_arrows || game.arrows || null,
+    turnPager: camelizePager(turn.pager, learnerColorOf(step)),
+    failed: Boolean(game.failed),
+    messageHe: null,
+  };
+  if (config.persist_feedback) {
+    out.messageHe = game.message_he ?? null;
+    // A finished (or failed) game keeps the last turn's own instruction
+    // in the bubble, exactly as the live page does.
+    if (!currentTurn) out.instructionHe = game.last_instruction_he || null;
+  }
+  return out;
+}
 
 export function buildBootstrap() {
   const step = state.step;
@@ -1231,6 +1392,11 @@ export function buildBootstrap() {
       // WP24B item 31: see playMove's identical field.
       ownMoveCount: playState.own_moves || 0,
       maxWhiteMoves: config.max_white_moves,
+      // WP24C item 23: the unscored "try the other defense" offer.
+      bonusDefense:
+        completed && config.bonus_defense && bonusDefenseReply(config, playState)
+          ? bonusDefensePayload(config, phase)
+          : null,
     };
   } else if (kind === "piece_inspector") {
     const required = config.required_squares || [];
@@ -1312,91 +1478,7 @@ export function buildBootstrap() {
       deferredGrading: Boolean(config.deferred_grading),
     };
   } else if (kind === "guided_game") {
-    const game = phase.guided || seedPhaseState(step).guided;
-    const turnIndex = game.turn_index || 0;
-    const turns = config.turns;
-    const currentTurn = turnIndex < turns.length ? turns[turnIndex] : null;
-    const hints = config.hint_by_turn_he || [];
-    // WP23 item 36: a turn can carry a branch-specific instruction
-    // (e.g. "double check" vs "rook check" explanation, depending on
-    // which first move was actually played) -- falls back to the
-    // turn's own plain `instruction_he` for every pre-existing
-    // guided_game step, which never sets `instruction_he_by_branch`.
-    const branch = game.branch !== undefined ? game.branch : null;
-    const revealed = Boolean(game.revealed);
-    let instructionHe = null;
-    if (currentTurn) {
-      const byBranch = currentTurn.instruction_he_by_branch || {};
-      instructionHe = byBranch[branch] !== undefined ? byBranch[branch] : currentTurn.instruction_he || null;
-    }
-    // WP23 item 36: an unscored, open reflection gate -- the turn's
-    // own actionable instruction (and any branch-specific reveal
-    // arrows) stay hidden behind "הצגת תשובה" until the learner clicks
-    // it (see guidedReveal). A turn with no `reveal_gate_prompt_he`
-    // has no gate at all -- `revealGate` is simply null, and
-    // `instructionHe` above is used unchanged.
-    let revealGate = null;
-    if (currentTurn && currentTurn.reveal_gate_prompt_he && !revealed) {
-      instructionHe = currentTurn.reveal_gate_prompt_he;
-      revealGate = { promptHe: currentTurn.reveal_gate_prompt_he, revealed: false };
-    } else if (currentTurn && currentTurn.reveal_gate_prompt_he) {
-      // WP23 item 36: once revealed, the branch-specific answer
-      // (explanation + the actionable prompt that follows it, one
-      // combined string) becomes the turn's own displayed instruction,
-      // so a reload right after reveal shows the identical text with
-      // no extra round trip, and the board unlocks for the real move.
-      const answer = (currentTurn.reveal_gate_answer_by_branch || {})[branch] || {};
-      instructionHe = answer.text_he;
-      revealGate = {
-        promptHe: currentTurn.reveal_gate_prompt_he, revealed: true,
-        answerTextHe: answer.text_he, answerDiagonals: answer.diagonals,
-      };
-    }
-    payload.content = {
-      fen: game.fen,
-      completed: Boolean(game.completed),
-      turnIndex,
-      totalTurns: turns.length,
-      instructionHe,
-      // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
-      targetSquares: currentTurn ? currentTurn.target_squares || null : null,
-      // WP24B item 14: a static arrow shown for as long as the current
-      // turn names one -- cleared the moment a later turn's own entry
-      // simply doesn't set it, exactly like targetSquares above.
-      displayArrow: currentTurn ? currentTurn.display_arrow || null : null,
-      lastMove: game.last_move || null,
-      // WP19 #17: the one fork-reveal arrow still relevant to the
-      // current turn -- persisted on `game` so a reload between turns
-      // still shows it. Mirrors app/curriculum_runner.py exactly.
-      revealDiagonal: game.reveal_diagonal || null,
-      // WP24 §G/§H: the sticky square-region overlay.
-      revealSquareRegion: game.reveal_square_region || null,
-      hintHe: turnIndex < hints.length ? hints[turnIndex] : null,
-      run: typeof phase.run === "number" ? phase.run : 1,
-      viewed: Boolean(phase.viewed),
-      hintUnlocked: Boolean(phase.hint_unlocked),
-      // WP23 item 35: suppress the generic "**נסו בעצמכם**. "
-      // instruction prefix for this one step -- scoped via a step-
-      // level flag, every other guided_game step unaffected.
-      noTryYourselfPrefix: Boolean(config.no_try_yourself_prefix),
-      // WP23 item 36: whether this turn is still gated behind an
-      // unrevealed "הצגת תשובה" -- locks the board client-side until
-      // it is clicked.
-      revealGate,
-      // WP24B item 25: an unscored board pager shown once the whole
-      // guided_game is solved, walking back through a hypothetical
-      // alternative line -- never re-applied to game.fen itself, which
-      // stays the real solved position. Persisted on `game` so a
-      // reload after completion still shows it; null for every step
-      // without one.
-      postSuccessPager: camelizePager(game.post_success_pager),
-      // WP24B item C: an unscored "try the other defense" offer, shown
-      // only once the real task above is already complete -- see
-      // guidedBonusStart/guidedBonusMove. null for every guided_game
-      // step without a bonus_defense.
-      bonusDefense:
-        config.bonus_defense && game.completed ? bonusDefensePayload(config, phase) : null,
-    };
+    payload.content = guidedContent(step, config, phase);
   } else if (kind === "done") {
     payload.content = {
       messageHe: config.message_he,
@@ -1826,6 +1908,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   // replay, since none of those reach this line). Every other
   // play_task step simply never reads this field back.
   const ownMoveCount = (playState.own_moves || 0) + 1;
+  let lastReplyFromFen = playState.last_reply_from_fen || null; // WP24C item 23
   let isExperimentalTry = false; // WP24B item A: see the "prevent_mate_retry" branch below.
 
   if (accept.type === "checkmate") {
@@ -1839,6 +1922,9 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       }
     } else if (result.stalemate) {
       terminalReason = "stalemate";
+    } else if (result.game_over) {
+      // WP24C: any other drawn ending of the learner's own move.
+      terminalReason = "draw";
       // WP24B item 31: "after White's second unsuccessful move, the
       // need for a third ends the attempt at 2" -- checked before any
       // opponent reply, since reaching the move limit without mate
@@ -1850,10 +1936,16 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       // WP24B item 31: a genuine adversarial search (never
       // cooperative) in place of the generic local reply, only for a
       // step that opts in.
-      const [oppFrom, oppTo, oppPromo] =
-        config.opponent_reply_mode === "mate_search_defense"
-          ? ce.bestMateSearchDefense(newFen, config.mate_search_max_white_moves || 1)
-          : ce.chooseLocalReply(newFen);
+      // WP24C items 20/23: the defender looks exactly as far as the
+      // learner's own remaining budget.
+      const horizon = config.max_white_moves
+        ? config.max_white_moves - ownMoveCount
+        : config.mate_search_max_white_moves || 1;
+      const searched = config.opponent_reply_mode === "mate_search_defense";
+      if (searched) lastReplyFromFen = newFen;
+      const [oppFrom, oppTo, oppPromo] = searched
+        ? ce.bestMateSearchDefense(newFen, horizon)
+        : ce.chooseLocalReply(newFen);
       const oppResult = ce.applyMove(newFen, oppFrom, oppTo, oppPromo);
       newFen = oppResult.fen;
       opponentMove = {
@@ -1862,6 +1954,11 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       };
       if (config.retry_if === "stalemate_or_queen_lost" && !learnerStillHasQueen(newFen, step)) {
         terminalReason = "queen_lost";
+        // WP24C: the opponent's own reply can also end the game.
+      } else if (oppResult.checkmate) {
+        terminalReason = "learner_mated";
+      } else if (oppResult.game_over) {
+        terminalReason = "draw";
       }
     } else {
       // WP11 #5 item 5: a single-move mate puzzle with no opponent
@@ -2297,10 +2394,17 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       then_found: false,
       // WP24B item 31.
       own_moves: ownMoveCount,
+      ...(config.bonus_defense
+        ? { last_reply_from_fen: lastReplyFromFen, last_reply: opponentMove || playState.last_reply || null }
+        : {}),
     },
     run,
   };
   saveState();
+  const bonusDefense =
+    completed && config.bonus_defense && bonusDefenseReply(config, state.phase.play)
+      ? bonusDefensePayload(config, state.phase)
+      : null;
 
   return ok({
     applied: true,
@@ -2330,6 +2434,7 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     // WP14 items 17-19: a purely transient playback detail -- never
     // persisted.
     learnerAttackArrow,
+    bonusDefense,
   });
 }
 
@@ -2377,6 +2482,7 @@ export function playReset({ from_run: fromRun }) {
     },
     run: newRun,
     hint_unlocked: isExperimentalReset ? Boolean(state.phase.hint_unlocked) : true,
+    ...(state.phase.guided_bonus ? { guided_bonus: null } : {}),
   };
   saveState();
   return ok({ applied: true, run: newRun, fen: newFen });
@@ -2637,7 +2743,33 @@ function matchKingRaceMove(fen, fromSq, toSq, dynamicConfig) {
   if (result.capture) return { from: fromSq, to: toSq };
   if (!ce.kingCanStillCatchPawn(result.fen, kingColor)) return null;
   const pawnColor = kingColor === "white" ? "black" : "white";
-  return { from: fromSq, to: toSq, reply: ce.deterministicPawnPush(result.fen, pawnColor) };
+  const reply = ce.deterministicPawnPush(result.fen, pawnColor);
+  const accepted = { from: fromSq, to: toSq, reply };
+  if (dynamicConfig.square_overlay && reply && !reply.promotion) {
+    // Drawn with the pawn's own push, never before it.
+    accepted.reply_keep_square_region = pawnSquareRegion(reply.to, toSq, pawnColor);
+  }
+  return accepted;
+}
+
+// WP24C item 15: the "square of the pawn" for a pawn standing on
+// `pawnSquare`, drawn toward the defending king. Mirrors
+// app/curriculum_runner.py's `_pawn_square_region`.
+function pawnSquareRegion(pawnSquare, kingSquare, pawnColor) {
+  const file = pawnSquare.charCodeAt(0) - 97;
+  const goalRank = pawnColor === "white" ? 8 : 1;
+  const steps = Math.abs(goalRank - Number(pawnSquare[1]));
+  const side = kingSquare.charCodeAt(0) - 97 >= file ? 1 : -1;
+  const corner = Math.min(7, Math.max(0, file + side * steps));
+  return { from: pawnSquare, to: String.fromCharCode(97 + corner) + goalRank };
+}
+
+// WP24C item 25: an engine-verified answer set keyed by the exact board
+// reached. Mirrors app/curriculum_runner.py's
+// `_match_position_table_move`.
+function matchPositionTableMove(fen, fromSq, toSq, dynamicConfig) {
+  const entries = dynamicConfig.table[fen.split(" ")[0]] || [];
+  return entries.find((m) => m.from === fromSq && m.to === toSq) || null;
 }
 
 // WP24B item C (final practice 8/8): accepts *any* legal move that
@@ -2660,43 +2792,42 @@ function matchImmediateMateMove(fen, fromSq, toSq) {
 
 const DYNAMIC_ACCEPT_MATCHERS = {
   king_race_square: (fen, fromSq, toSq, cfg) => matchKingRaceMove(fen, fromSq, toSq, cfg),
+  position_table: (fen, fromSq, toSq, cfg) => matchPositionTableMove(fen, fromSq, toSq, cfg),
   immediate_mate: (fen, fromSq, toSq) => matchImmediateMateMove(fen, fromSq, toSq),
 };
 
-// WP24B item C: the position right after White's *other* real reply at
-// the named branching turn -- replayed from this step's own
-// `fen`/`turns` (every earlier turn's own single accepted move, then
-// the branching turn's own move, then `bonus_defense.reply`), never a
-// second, hand-copied FEN. Mirrors app/curriculum_runner.py's
-// `_bonus_defense_fen` exactly.
-function bonusDefenseFen(config) {
-  const bonus = config.bonus_defense;
-  const branchIndex = bonus.branch_turn_index;
-  let curFen = config.fen;
-  for (const turn of config.turns.slice(0, branchIndex)) {
-    const mv = turn.accept[0];
-    curFen = ce.applyMove(curFen, mv.from, mv.to).fen;
-    const reply = mv.reply || turn.reply;
-    if (reply) curFen = ce.applyMove(curFen, reply.from, reply.to, reply.promotion || null).fen;
-  }
-  const branchMove = config.turns[branchIndex].accept[0];
-  curFen = ce.applyMove(curFen, branchMove.from, branchMove.to).fen;
-  const bonusReply = bonus.reply;
-  curFen = ce.applyMove(curFen, bonusReply.from, bonusReply.to, bonusReply.promotion || null).fen;
-  return curFen;
+// The position in which the defender has two real replies, replayed from
+// this step's own `fen` -- never a second, hand-copied FEN. Mirrors
+// app/curriculum_runner.py's `_bonus_defense_branch_fen`.
+function bonusDefenseBranchFen(config) {
+  return config.bonus_defense.line.reduce(
+    (fen, mv) => ce.applyMove(fen, mv.from, mv.to, mv.promotion || null).fen,
+    config.fen
+  );
+}
+
+// WP24C item 23: the *other* reply the defender had in the game just
+// won; null unless that free-play game really passed through the
+// branching position. Mirrors `_bonus_defense_reply`.
+function bonusDefenseReply(config, playState) {
+  const fromFen = playState.last_reply_from_fen;
+  const played = playState.last_reply;
+  if (!fromFen || !played) return null;
+  if (fromFen.split(" ")[0] !== bonusDefenseBranchFen(config).split(" ")[0]) return null;
+  return config.bonus_defense.replies.find((alt) => alt.to !== played.to) || null;
 }
 
 // WP24B item C: the bonus board's own content -- not started (just the
 // offer), in progress (its own live fen), or already solved, entirely
-// independent of phase.guided's own real completion/score, which this
+// independent of the real completion/score, which this
 // never touches. Mirrors app/curriculum_runner.py's
 // `_bonus_defense_payload` exactly.
 function bonusDefensePayload(config, phase) {
-  const bonus = config.bonus_defense;
+  const alt = bonusDefenseReply(config, phase.play || {});
   const bonusState = phase.guided_bonus;
   return {
-    promptHe: bonus.prompt_he,
-    instructionHe: bonus.instruction_he,
+    promptHe: alt.prompt_he,
+    instructionHe: alt.instruction_he,
     started: bonusState !== undefined && bonusState !== null,
     fen: (bonusState || {}).fen || null,
     lastMove: (bonusState || {}).last_move || null,
@@ -2709,6 +2840,121 @@ function bonusDefensePayload(config, phase) {
 // isn't just another `play_task` accept type (a turn can accept more
 // than one named branch, each with its own reply/message, and the
 // *next* turn continues from whichever branch was actually played).
+// WP24C: what a step with `persist_feedback` keeps so a refresh shows
+// the same feedback and bubble the live page does.
+function persistedFeedback(config, turn, branch, messageHe) {
+  if (!config.persist_feedback) return {};
+  const byBranch = turn.instruction_he_by_branch || {};
+  const instruction = byBranch[branch] !== undefined ? byBranch[branch] : turn.instruction_he || null;
+  return { message_he: messageHe, last_instruction_he: instruction };
+}
+
+// Replays automatic `plies` one at a time, each with everything the
+// client needs to animate it.
+function applyPlies(fen, plies) {
+  let current = fen;
+  return plies.map((ply) => {
+    const result = ce.applyMove(current, ply.from, ply.to, ply.promotion || null);
+    current = result.fen;
+    return {
+      from: ply.from, to: ply.to, san: result.san, fen: current,
+      capture: result.capture, check: result.check, checkmate: result.checkmate,
+    };
+  });
+}
+
+// WP24C: the one action for a guided_game turn that is not a board move
+// -- `continue`, `find` and `choice`. Anything stale (a timer that
+// outlived a reset, a double click) is a no-op. Mirrors
+// app/curriculum_runner.py's `guided_stage` route exactly.
+export function guidedStage({ turn_index: shownTurn, run: shownRun, square, option_id: optionId }) {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  if (!config || config.kind !== "guided_game") return ok({ applied: false, step });
+
+  const game = state.phase.guided || seedPhaseState(step).guided;
+  const turnIndex = game.turn_index || 0;
+  const run = typeof state.phase.run === "number" ? state.phase.run : 1;
+  const turns = config.turns;
+  const turn = turnIndex < turns.length ? turns[turnIndex] : null;
+  if (!turn || !turn.kind || game.completed || game.failed || shownTurn !== turnIndex || shownRun !== run) {
+    return ok({ applied: false, step });
+  }
+
+  const response = { applied: true };
+  let plies = [];
+  let advanceTurn = true;
+  let messageHe = turn.message_he || "";
+  const newGame = { ...game };
+
+  if (turn.kind === "find") {
+    response.correct = square === turn.find_square;
+    if (!response.correct) {
+      advanceTurn = false;
+      messageHe = turn.wrong_message_he;
+    }
+  } else if (turn.kind === "choice") {
+    const choosingMove = !game.choice_move;
+    const options = choosingMove ? turn.options : turn.reasons;
+    if (!options.some((o) => o.id === optionId)) return bad("unknown option_id");
+    if (choosingMove) {
+      advanceTurn = false;
+      messageHe = "";
+      newGame.choice_move = optionId;
+    } else {
+      const chosen = turn.options.find((o) => o.id === game.choice_move);
+      if (chosen.id !== turn.accepted_move) {
+        // Shown, never committed: the saved position stays the
+        // question's own, ready for a new choice.
+        advanceTurn = false;
+        response.correct = false;
+        response.consequence = applyPlies(game.fen, chosen.consequence);
+        messageHe = chosen.message_he;
+        newGame.choice_move = null;
+      } else if (optionId !== turn.accepted_reason) {
+        advanceTurn = false;
+        response.correct = false;
+        messageHe = turn.wrong_reason_message_he;
+      } else {
+        response.correct = true;
+        plies = turn.plies;
+        newGame.choice_move = null;
+      }
+    }
+  } else if (turn.kind === "continue") {
+    plies = turn.plies || [];
+  }
+
+  const played = applyPlies(game.fen, plies);
+  if (played.length) {
+    const last = played[played.length - 1];
+    newGame.fen = last.fen;
+    newGame.last_move = { from: last.from, to: last.to };
+  }
+  if (advanceTurn) {
+    if (turn.restore) {
+      // Back to an earlier position of this same script.
+      newGame.fen = turn.restore.fen;
+      newGame.last_move = turn.restore.last_move || null;
+    }
+    newGame.turn_index = turnIndex + 1;
+    newGame.arrows = turn.keep_arrows || null;
+    if (newGame.turn_index >= turns.length) {
+      newGame.completed = true;
+      newGame.post_success_pager = config.post_success_pager || null;
+    }
+  }
+  Object.assign(newGame, persistedFeedback(config, turn, game.branch !== undefined ? game.branch : null, messageHe));
+  state.phase = { ...state.phase, guided: newGame, run };
+  saveState();
+  return ok({
+    ...response,
+    plies: played,
+    messageHe,
+    content: guidedContent(step, config, state.phase),
+  });
+}
+
 export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   if (!fromSq || !toSq) return bad("from and to are required");
   const step = state.step;
@@ -2718,8 +2964,11 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   const game = state.phase.guided || seedPhaseState(step).guided;
   const turnIndex = game.turn_index || 0;
   const turns = config.turns;
-  if (turnIndex >= turns.length) return ok({ applied: false, step });
+  if (turnIndex >= turns.length || game.completed || game.failed) return ok({ applied: false, step });
   const turn = turns[turnIndex];
+  // WP24C: a staged turn (continue/find/choice) takes no board move --
+  // guidedStage is its only way forward.
+  if (turn.kind) return ok({ applied: false, step });
   const fen = game.fen;
   const branch = game.branch !== undefined ? game.branch : null;
 
@@ -2760,7 +3009,8 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     // the turn's generic message.
     const byMove = turn.wrong_task_message_he_by_move || {};
     const wrongTaskMessageHe =
-      byMove[fromSq + toSq] || turn.wrong_task_message_he || config.wrong_task_message_he || "";
+      byMove[fromSq + toSq] || (turn.wrong_task_message_he_by_branch || {})[branch] ||
+      turn.wrong_task_message_he || config.wrong_task_message_he || "";
     return ok({
       applied: false, wrongTask: true,
       message_he: wrongTaskMessageHe, fen,
@@ -2792,15 +3042,22 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     };
   }
 
-  const messageHe = accepted.message_he || turn.message_he || "";
-  const newTurnIndex = turnIndex + 1;
+  let messageHe = accepted.message_he || turn.message_he || "";
+  let newTurnIndex = turnIndex + 1;
   // WP22 §J item 1: a final turn's own branch can be legal and fully
   // played out, yet still not the intended solution -- `incomplete:
   // true` means the sequence still plays and shows its own message,
   // but the task itself is not marked done; with no further turn to
   // advance into, the only way forward is the existing guided/reset
   // action. Mirrors app/curriculum_runner.py's identical flag exactly.
-  const finished = newTurnIndex >= turns.length && !accepted.incomplete;
+  // WP24C: `failed` is a line that ends the game against the learner
+  // (retry required); `finish` completes a race whose length depends on
+  // the route taken.
+  const failed = Boolean(accepted.failed);
+  const finished =
+    Boolean(accepted.finish) || (newTurnIndex >= turns.length && !accepted.incomplete && !failed);
+  if (finished || failed) newTurnIndex = turns.length;
+  if (finished && accepted.finish) messageHe = accepted.message_he || config.finish_message_he || "";
 
   // WP19 #17: the guided fork's own "show both fork arrows, then drop
   // the one whose target just moved away" -- mirrors
@@ -2814,7 +3071,7 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   // WP24B item 25: only meaningful once the game is actually finished
   // by this very move -- see build_bootstrap's identical
   // postSuccessPager.
-  const postSuccessPager = finished ? accepted.post_success_pager || null : null;
+  const postSuccessPager = finished ? accepted.post_success_pager || config.post_success_pager || null : null;
 
   const lastMove = opponentMove || { from: fromSq, to: toSq };
   // WP23 item 36: a matched entry's own `branch` tag (turn 0 only, in
@@ -2832,11 +3089,15 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     // closed again -- carried forward as already-revealed only if the
     // *same* turn index somehow repeats (it never does in practice).
     revealed: false,
+    ...guidedSeedMarker(config),
+    ...(failed ? { failed: true } : {}),
+    ...persistedFeedback(config, turn, branch, messageHe),
   };
   state.phase = { ...state.phase, guided: newGame };
   saveState();
 
   const nextTurn = newTurnIndex < turns.length ? turns[newTurnIndex] : null;
+  const stageContent = guidedStageContent(step, config, newGame, nextTurn);
   const hints = config.hint_by_turn_he || [];
   // WP23 item 36: mirror buildBootstrap's own branch/reveal-gate
   // resolution for the *next* turn's instruction, so a live move shows
@@ -2869,18 +3130,19 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     revealSquareRegion,
     replyKeepSquareRegion,
     // WP24B item 25.
-    postSuccessPager: camelizePager(postSuccessPager),
-    // WP24B item C: see build_bootstrap's identical field -- the live
-    // completion needs this too, since a finished guided_game updates
-    // in place rather than reloading the page.
-    bonusDefense:
-      finished && config.bonus_defense ? bonusDefensePayload(config, state.phase) : null,
+    postSuccessPager: camelizePager(postSuccessPager, learnerColorOf(step)),
+    // WP24C: the next turn's own staged content (see
+    // `guidedStageContent`).
+    stage: stageContent.stage,
+    nextDisplayArrows: stageContent.displayArrows,
+    turnPager: stageContent.turnPager,
+    failed: stageContent.failed,
   });
 }
 
 // WP24B item C: the "try the other defense" click -- seeds the bonus
 // board at the branching position with White's *other* real reply
-// already played (bonusDefenseFen), entirely independent of
+// already played (bonusDefenseBranchFen), entirely independent of
 // phase.guided's own already-recorded completion/score. Only reachable
 // once the real task is actually complete. Mirrors
 // app/curriculum_runner.py's `guided_bonus_start` route exactly.
@@ -2888,16 +3150,18 @@ export function guidedBonusStart() {
   const step = state.step;
   const config = cur.STEPS[step];
   const bonus = config ? config.bonus_defense : null;
-  if (!config || config.kind !== "guided_game" || !bonus) return ok({ applied: false, step });
+  if (!config || !bonus) return ok({ applied: false, step });
 
-  const game = state.phase.guided || {};
-  if (!game.completed) return ok({ applied: false, step });
+  const playState = state.phase.play || {};
+  const alt = playState.completed ? bonusDefenseReply(config, playState) : null;
+  if (!alt) return ok({ applied: false, step });
 
-  const bonusFen = bonusDefenseFen(config);
-  const bonusState = { fen: bonusFen, last_move: bonus.reply, done: false };
+  const reply = { from: alt.from, to: alt.to };
+  const bonusFen = ce.applyMove(bonusDefenseBranchFen(config), reply.from, reply.to).fen;
+  const bonusState = { fen: bonusFen, last_move: reply, done: false };
   state.phase = { ...state.phase, guided_bonus: bonusState };
   saveState();
-  return ok({ applied: true, fen: bonusFen, lastMove: bonus.reply });
+  return ok({ applied: true, fen: bonusFen, lastMove: reply });
 }
 
 // WP24B item C: one move on the bonus board -- accepts any legal move
@@ -2911,7 +3175,7 @@ export function guidedBonusMove({ from: fromSq, to: toSq, promotion }) {
   const step = state.step;
   const config = cur.STEPS[step];
   const bonus = config ? config.bonus_defense : null;
-  if (!config || config.kind !== "guided_game" || !bonus) return ok({ applied: false, step });
+  if (!config || !bonus) return ok({ applied: false, step });
 
   const bonusState = state.phase.guided_bonus;
   if (!bonusState || bonusState.done) return ok({ applied: false, step });
@@ -2925,7 +3189,7 @@ export function guidedBonusMove({ from: fromSq, to: toSq, promotion }) {
   }
 
   if (!result.checkmate) {
-    return ok({ applied: false, wrongTask: true, message_he: bonus.instruction_he, fen });
+    return ok({ applied: false, wrongTask: true, message_he: bonus.wrong_message_he, fen });
   }
 
   const lastMove = { from: fromSq, to: toSq };
@@ -2954,6 +3218,7 @@ export function guidedReset({ from_run: fromRun }) {
     // WP23 item 36: a full restart clears whichever branch was taken
     // and re-closes any reveal gate.
     branch: null, revealed: false,
+    ...guidedSeedMarker(config),
   };
   state.phase = { ...state.phase, guided: newGame, run: newRun, hint_unlocked: true };
   saveState();

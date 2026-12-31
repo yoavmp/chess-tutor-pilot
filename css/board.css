@@ -853,6 +853,58 @@
   padding-left: 4px; /* room for the scrollbar without clipping focus rings */
 }
 
+/* WP24C item 2: the panel scrolls, its rows never shrink -- a long
+   paragraph (.lesson-task-feedback has min-height: 0) used to be
+   squeezed under the diagram and action row that follow it. */
+.lesson-panel > * {
+  flex-shrink: 0;
+}
+
+/* WP24C: controls of a guided turn that is not a board move. */
+.guided-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guided-stage:empty {
+  display: none;
+}
+
+.guided-stage .lesson-prompt {
+  margin: 0;
+}
+
+.guided-stage [aria-disabled="true"]:not(.is-selected) {
+  opacity: 0.55;
+}
+
+/* WP24C item 9: tapping the notation inside a choice explains it (and
+   never answers), so the rest of the button is a clear, roomy target
+   with its own radio mark. */
+.guided-stage [data-option-id] {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding-inline: 18px 22px;
+}
+
+.guided-stage [data-option-id]::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.guided-stage [data-option-id].is-selected::before {
+  background: currentColor;
+  box-shadow: inset 0 0 0 3px var(--card-bg);
+}
+
 .bishop-guide {
   display: flex;
   align-items: flex-start;

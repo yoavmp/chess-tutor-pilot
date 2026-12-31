@@ -922,7 +922,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const frame = frames[idx];
       boardHost.innerHTML = "";
       boardHost.appendChild(
-        buildAidsBoard({ boardFen: frame.fen, lastMove: frame.lastMove, arrows: frame.arrows })
+        buildAidsBoard({
+          boardFen: frame.fen, lastMove: frame.lastMove, arrows: frame.arrows,
+          // WP24C item 2: every frame keeps the learner's own viewpoint.
+          orientation: pagerData.orientation,
+        })
       );
       window.ChessNotation.renderExplainableText(caption, frame.captionHe || "", notationExplanations);
       indicator.innerHTML =
@@ -955,6 +959,153 @@ import { postLesson as localPostLesson } from "./local_api.js";
     wrap.appendChild(navRow);
     renderFrame();
     return wrap;
+  }
+
+  // WP24C item 23: shared by every free-play step that can offer it --
+  // returns the painter; `actions` is the row the bonus sits above.
+  function bonusDefensePainter(built, actions) {
+    const B = window.ChessTutorBoard;
+    // WP24B item C: an unscored "try the other defense" bonus -- the
+    // offer/board/solved views all share one wrap, repainted in place
+    // as the bonus state advances. Never touches `completed`/score
+    // above; this is purely additive.
+    let bonusDefenseEl = null;
+    function paintBonusDefense(bonusContent) {
+      if (!bonusDefenseEl) {
+        bonusDefenseEl = document.createElement("div");
+        bonusDefenseEl.className = "bonus-defense-wrap";
+        built.panel.insertBefore(bonusDefenseEl, actions);
+      }
+      bonusDefenseEl.innerHTML = "";
+      const prompt = document.createElement("p");
+      prompt.className = "bonus-defense-prompt";
+      window.ChessNotation.renderExplainableText(
+        prompt,
+        bonusContent.started ? bonusContent.instructionHe : bonusContent.promptHe,
+        content.notationExplanations
+      );
+      bonusDefenseEl.appendChild(prompt);
+
+      if (!bonusContent.started) {
+        const startBtn = document.createElement("button");
+        startBtn.type = "button";
+        startBtn.className = "secondary-button";
+        startBtn.textContent = "נסו את ההגנה השנייה";
+        startBtn.addEventListener("click", async function () {
+          startBtn.disabled = true;
+          const result = await postLesson("/session/" + num + "/lesson/guided/bonus_start", {});
+          if (handledStale(result)) return;
+          if (result.status !== 200 || !result.json.applied) {
+            startBtn.disabled = false;
+            return;
+          }
+          paintBonusDefense({
+            promptHe: bonusContent.promptHe, instructionHe: bonusContent.instructionHe,
+            started: true, fen: result.json.fen, lastMove: result.json.lastMove, done: false,
+          });
+        });
+        bonusDefenseEl.appendChild(startBtn);
+        return;
+      }
+
+      if (bonusContent.done) {
+        bonusDefenseEl.appendChild(
+          buildAidsBoard({ boardFen: bonusContent.fen, lastMove: bonusContent.lastMove, orientation: orientation })
+        );
+        return;
+      }
+
+      // One interactive move, no reply/hints/targets -- the bonus
+      // task is always exactly one ply (find the mate right now).
+      const boardWrap = document.createElement("div");
+      boardWrap.className = "chess-board bonus-defense-board";
+      bonusDefenseEl.appendChild(boardWrap);
+      const bonusSquares = B.buildGrid(boardWrap, "לוח הגנה שנייה", orientation);
+      let bonusFen = bonusContent.fen;
+      let bonusSelected = null;
+      let bonusDone = false;
+      const bonusFeedback = document.createElement("p");
+      bonusFeedback.className = "lesson-task-feedback";
+      bonusFeedback.setAttribute("role", "status");
+      bonusFeedback.setAttribute("aria-live", "polite");
+
+      function bonusRender() {
+        B.renderPieces(bonusSquares, B.parseFenBoard(bonusFen));
+        Object.values(bonusSquares).forEach(function (btn) {
+          btn.querySelectorAll(".cue").forEach(function (c) {
+            c.remove();
+          });
+          btn.classList.remove("is-selected");
+        });
+        if (bonusContent.lastMove) {
+          const fromBtn = B.squareButton(bonusSquares, bonusContent.lastMove.from);
+          const toBtn = B.squareButton(bonusSquares, bonusContent.lastMove.to);
+          if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
+          if (toBtn) B.addCue(toBtn, "cue-lastmove");
+        }
+      }
+      bonusRender();
+
+      function bonusDeselect() {
+        if (bonusSelected) B.squareButton(bonusSquares, bonusSelected).classList.remove("is-selected");
+        bonusSelected = null;
+      }
+
+      async function submitBonusMove(fromSq, toSq) {
+        const result = await postLesson("/session/" + num + "/lesson/guided/bonus_move", { from: fromSq, to: toSq });
+        if (handledStale(result)) return;
+        if (result.status === 409 && result.json && result.json.legal === false) {
+          bonusFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
+          playSound("corrective");
+          return;
+        }
+        if (result.status !== 200) {
+          showSaveError(bonusDefenseEl, "שמירת המהלך נכשלה. נסו שוב.");
+          return;
+        }
+        const body = result.json;
+        if (body.wrongTask) {
+          window.ChessNotation.renderExplainableText(bonusFeedback, body.message_he || "", content.notationExplanations);
+          playSound("corrective");
+          bonusFen = body.fen;
+          bonusRender();
+          return;
+        }
+        bonusFen = body.fen;
+        bonusContent.lastMove = { from: fromSq, to: toSq };
+        bonusDone = true;
+        bonusRender();
+        playSound("success_chime");
+        window.ChessNotation.renderExplainableText(bonusFeedback, body.message_he || "", content.notationExplanations);
+      }
+
+      boardWrap.addEventListener("click", function (event) {
+        if (bonusDone) return;
+        const btn = event.target.closest(".square");
+        if (!btn) return;
+        const square = btn.dataset.square;
+        if (square === bonusSelected) {
+          bonusDeselect();
+          return;
+        }
+        const piece = B.parseFenBoard(bonusFen)[square];
+        const turn = B.sideToMove(bonusFen);
+        if (piece && piece.color === turn) {
+          if (bonusSelected) B.squareButton(bonusSquares, bonusSelected).classList.remove("is-selected");
+          bonusSelected = square;
+          B.squareButton(bonusSquares, bonusSelected).classList.add("is-selected");
+          return;
+        }
+        if (bonusSelected) {
+          const from = bonusSelected;
+          bonusDeselect();
+          submitBonusMove(from, square);
+        }
+      });
+
+      bonusDefenseEl.appendChild(bonusFeedback);
+    }
+    return paintBonusDefense;
   }
 
   function primaryButton(label) {
@@ -2367,7 +2518,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const miniWrap = document.createElement("div");
       miniWrap.className = "inline-miniature";
       miniWrap.appendChild(
-        buildAidsBoard({ boardFen: content.miniatureBoardFen, lastMove: content.miniatureLastMove })
+        buildAidsBoard({
+          boardFen: content.miniatureBoardFen, lastMove: content.miniatureLastMove, orientation: orientation,
+        })
       );
       built.panel.appendChild(miniWrap);
     }
@@ -2411,7 +2564,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "secondary-button";
-      btn.textContent = opt.label_he;
+      window.ChessNotation.renderExplainableText(btn, opt.label_he, content.notationExplanations);
       btn.dataset.labelHe = opt.label_he;
       if (answered && opt.id === chosenOptionId) btn.classList.add("is-selected");
       btn.addEventListener("click", function () {
@@ -2589,7 +2742,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     function showWrongTaskMiniature(boardFen, lastMoveField) {
       wrongTaskMiniatureWrap.innerHTML = "";
       if (!boardFen) return;
-      wrongTaskMiniatureWrap.appendChild(buildAidsBoard({ boardFen: boardFen, lastMove: lastMoveField }));
+      wrongTaskMiniatureWrap.appendChild(buildAidsBoard({ boardFen: boardFen, lastMove: lastMoveField, orientation: orientation }));
     }
 
     // WP24B item 25: the counterfactual pager lives right under the
@@ -2600,165 +2753,42 @@ import { postLesson as localPostLesson } from "./local_api.js";
     function showPostSuccessPager(pagerData) {
       if (!pagerData || postSuccessPagerBuilt) return;
       postSuccessPagerBuilt = true;
-      built.panel.appendChild(buildPostSuccessPager(pagerData, content.notationExplanations));
+      // WP24C item 2: paragraph, then diagram, then the action row --
+      // live completion and a refresh build the same order.
+      built.panel.insertBefore(buildPostSuccessPager(pagerData, content.notationExplanations), actions);
     }
-    if (completed && content.postSuccessPager) showPostSuccessPager(content.postSuccessPager);
 
-    // WP24B item C: an unscored "try the other defense" bonus -- the
-    // offer/board/solved views all share one wrap, repainted in place
-    // as the bonus state advances. Never touches `completed`/score
-    // above; this is purely additive.
-    let bonusDefenseEl = null;
-    function paintBonusDefense(bonusContent) {
-      if (!bonusDefenseEl) {
-        bonusDefenseEl = document.createElement("div");
-        bonusDefenseEl.className = "bonus-defense-wrap";
-        built.panel.appendChild(bonusDefenseEl);
-      }
-      bonusDefenseEl.innerHTML = "";
-      const prompt = document.createElement("p");
-      prompt.className = "bonus-defense-prompt";
-      window.ChessNotation.renderExplainableText(
-        prompt,
-        bonusContent.started ? bonusContent.instructionHe : bonusContent.promptHe,
-        content.notationExplanations
-      );
-      bonusDefenseEl.appendChild(prompt);
-
-      if (!bonusContent.started) {
-        const startBtn = document.createElement("button");
-        startBtn.type = "button";
-        startBtn.className = "secondary-button";
-        startBtn.textContent = "נסו את ההגנה השנייה";
-        startBtn.addEventListener("click", async function () {
-          startBtn.disabled = true;
-          const result = await postLesson("/session/" + num + "/lesson/guided/bonus_start", {});
-          if (handledStale(result)) return;
-          if (result.status !== 200 || !result.json.applied) {
-            startBtn.disabled = false;
-            return;
-          }
-          paintBonusDefense({
-            promptHe: bonusContent.promptHe, instructionHe: bonusContent.instructionHe,
-            started: true, fen: result.json.fen, lastMove: result.json.lastMove, done: false,
-          });
-        });
-        bonusDefenseEl.appendChild(startBtn);
-        return;
-      }
-
-      if (bonusContent.done) {
-        bonusDefenseEl.appendChild(
-          buildAidsBoard({ boardFen: bonusContent.fen, lastMove: bonusContent.lastMove, orientation: orientation })
-        );
-        return;
-      }
-
-      // One interactive move, no reply/hints/targets -- the bonus
-      // task is always exactly one ply (find the mate right now).
-      const boardWrap = document.createElement("div");
-      boardWrap.className = "chess-board bonus-defense-board";
-      bonusDefenseEl.appendChild(boardWrap);
-      const bonusSquares = B.buildGrid(boardWrap, "לוח הגנה שנייה", orientation);
-      let bonusFen = bonusContent.fen;
-      let bonusSelected = null;
-      let bonusDone = false;
-      const bonusFeedback = document.createElement("p");
-      bonusFeedback.className = "lesson-task-feedback";
-      bonusFeedback.setAttribute("role", "status");
-      bonusFeedback.setAttribute("aria-live", "polite");
-
-      function bonusRender() {
-        B.renderPieces(bonusSquares, B.parseFenBoard(bonusFen));
-        Object.values(bonusSquares).forEach(function (btn) {
-          btn.querySelectorAll(".cue").forEach(function (c) {
-            c.remove();
-          });
-          btn.classList.remove("is-selected");
-        });
-        if (bonusContent.lastMove) {
-          const fromBtn = B.squareButton(bonusSquares, bonusContent.lastMove.from);
-          const toBtn = B.squareButton(bonusSquares, bonusContent.lastMove.to);
-          if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
-          if (toBtn) B.addCue(toBtn, "cue-lastmove");
-        }
-      }
-      bonusRender();
-
-      function bonusDeselect() {
-        if (bonusSelected) B.squareButton(bonusSquares, bonusSelected).classList.remove("is-selected");
-        bonusSelected = null;
-      }
-
-      async function submitBonusMove(fromSq, toSq) {
-        const result = await postLesson("/session/" + num + "/lesson/guided/bonus_move", { from: fromSq, to: toSq });
-        if (handledStale(result)) return;
-        if (result.status === 409 && result.json && result.json.legal === false) {
-          bonusFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
-          playSound("corrective");
-          return;
-        }
-        if (result.status !== 200) {
-          showSaveError(bonusDefenseEl, "שמירת המהלך נכשלה. נסו שוב.");
-          return;
-        }
-        const body = result.json;
-        if (body.wrongTask) {
-          window.ChessNotation.renderExplainableText(bonusFeedback, body.message_he || "", content.notationExplanations);
-          playSound("corrective");
-          bonusFen = body.fen;
-          bonusRender();
-          return;
-        }
-        bonusFen = body.fen;
-        bonusContent.lastMove = { from: fromSq, to: toSq };
-        bonusDone = true;
-        bonusRender();
-        playSound("success_chime");
-        window.ChessNotation.renderExplainableText(bonusFeedback, body.message_he || "", content.notationExplanations);
-      }
-
-      boardWrap.addEventListener("click", function (event) {
-        if (bonusDone) return;
-        const btn = event.target.closest(".square");
-        if (!btn) return;
-        const square = btn.dataset.square;
-        if (square === bonusSelected) {
-          bonusDeselect();
-          return;
-        }
-        const piece = B.parseFenBoard(bonusFen)[square];
-        const turn = B.sideToMove(bonusFen);
-        if (piece && piece.color === turn) {
-          if (bonusSelected) B.squareButton(bonusSquares, bonusSelected).classList.remove("is-selected");
-          bonusSelected = square;
-          B.squareButton(bonusSquares, bonusSelected).classList.add("is-selected");
-          return;
-        }
-        if (bonusSelected) {
-          const from = bonusSelected;
-          bonusDeselect();
-          submitBonusMove(from, square);
-        }
-      });
-
-      bonusDefenseEl.appendChild(bonusFeedback);
+    // WP24C: the current turn's own controls when it is not a board move
+    // (see /lesson/guided/stage) and its optional replay diagram.
+    let stage = content.stage || null;
+    let turnIndex = content.turnIndex || 0;
+    let failed = !!content.failed;
+    let displayArrows = content.displayArrows || [];
+    const stageWrap = document.createElement("div");
+    stageWrap.className = "guided-stage";
+    built.panel.appendChild(stageWrap);
+    if (content.messageHe) {
+      window.ChessNotation.renderExplainableText(taskFeedback, content.messageHe, content.notationExplanations);
     }
-    if (content.bonusDefense) paintBonusDefense(content.bonusDefense);
 
     const actions = lessonActions();
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "secondary-button";
-    resetBtn.textContent = "התחילו מחדש";
+    resetBtn.textContent = failed ? "נסו שוב" : "התחילו מחדש";
     let currentRun = typeof content.run === "number" ? content.run : 1;
     resetBtn.addEventListener("click", async function () {
       resetBtn.disabled = true;
+      // WP24C: nothing still pending may play on into the new run.
+      cancelStageTimer();
+      resetting = true;
       const result = await postLesson("/session/" + num + "/lesson/guided/reset", { from_run: currentRun });
       if (handledStale(result)) return;
       if (result.status !== 200) {
         showSaveError(built.panel, "האיפוס נכשל. נסו שוב.");
         resetBtn.disabled = false;
+        resetting = false;
+        renderStage();
         return;
       }
       location.reload();
@@ -2776,6 +2806,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     actions.appendChild(resetBtn);
     actions.appendChild(continueBtn);
     built.panel.appendChild(actions);
+    if (completed && content.postSuccessPager) showPostSuccessPager(content.postSuccessPager);
 
     const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
     let selected = null;
@@ -2790,6 +2821,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // WP14 item 24: true only during the teaching pause between the
     // learner's own move and the opponent's staged reply.
     let locked = false;
+    // WP24C: one submission at a time -- held from the click until its
+    // whole playback (including any delayed reply) is on screen, so a
+    // double click can never submit twice.
+    let busy = false;
+    let resetting = false;
+    let stageTimer = null;
 
     function paintLastMove() {
       if (!lastMove) return;
@@ -2806,7 +2843,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
       });
     }
 
+    function drawStandingArrows() {
+      displayArrows.forEach(function (d, i) {
+        B.drawArrow(built.boardDiv, squares, d.from, d.to, i > 0 || !!displayArrow);
+      });
+    }
+
     function render() {
+      B.clearArrow(built.boardDiv);
+      B.clearSquareRegion(built.boardDiv);
       const boardMap = B.parseFenBoard(fen);
       B.renderPieces(squares, boardMap);
       Object.values(squares).forEach(function (btn) {
@@ -2821,8 +2866,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
         B.drawSquareRegion(built.boardDiv, squares, revealSquareRegion.from, revealSquareRegion.to);
       }
       if (displayArrow) B.drawArrow(built.boardDiv, squares, displayArrow.from, displayArrow.to);
+      drawStandingArrows();
       if (revealDiagonal) {
-        B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to, !!displayArrow);
+        B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to, !!displayArrow || displayArrows.length > 0);
       }
     }
     render();
@@ -2846,6 +2892,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (selected) B.squareButton(squares, selected).classList.remove("is-selected");
       selected = null;
       B.clearArrow(built.boardDiv);
+      // WP24C: the turn's own arrows are part of its instruction, not a
+      // leftover -- selecting a piece must not wipe them.
+      drawStandingArrows();
     }
 
     function wait(ms) {
@@ -2861,6 +2910,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     async function playStaged(body, learnerFrom, learnerTo, learnerCue) {
       fen = body.learnerFen || body.fen;
       lastMove = { from: learnerFrom, to: learnerTo };
+      displayArrows = [];
       render();
       // WP19 #17: "After Nd5 display arrows toward Bb6 and Qf6" --
       // shown immediately on the learner's own move, before the
@@ -2878,7 +2928,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const learnerDone = playSoundToEnd(learnerCue);
 
       if (!body.opponentMove) {
-        return learnerDone;
+        return { audioDone: learnerDone };
       }
 
       locked = true;
@@ -2889,6 +2939,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
       targetSquares = body.nextTargetSquares || [];
       displayArrow = body.nextDisplayArrow || null;
+      displayArrows = body.nextDisplayArrows || [];
       // WP19 #17: "Clear the obsolete arrow toward f6" -- a move can
       // name the one reveal arrow that survives the reply, replacing
       // the generic opponent-move arrow every other guided_game step
@@ -2896,11 +2947,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
       revealDiagonal = body.replyKeepDiagonal || null;
       revealSquareRegion = body.replyKeepSquareRegion || null;
       render();
-      if (!body.replyKeepDiagonal) {
+      if (!body.replyKeepDiagonal && !displayArrows.length) {
         B.drawArrow(built.boardDiv, squares, body.opponentMove.from, body.opponentMove.to);
       }
       const opponentDone = playSoundToEnd(pickMoveCue(body.opponentMove));
-      return Promise.all([learnerDone, opponentDone]);
+      // Wrapped, exactly like renderPlayTask's: awaiting this function
+      // must not wait for the sound -- the next turn (and its feedback)
+      // is live the moment the position is on the board.
+      return { audioDone: Promise.all([learnerDone, opponentDone]) };
     }
 
     async function submitMove(fromSq, toSq, promotion) {
@@ -2931,6 +2985,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const body = result.json;
       if (body.wrongTask) {
         window.ChessNotation.renderExplainableText(taskFeedback, body.message_he || "", content.notationExplanations);
+        // A wrong-task reply always names the position it left untouched.
         showWrongTaskMiniature(body.wrongTaskMiniatureBoardFen, body.wrongTaskMiniatureLastMove);
         playSound("corrective");
         fen = body.fen;
@@ -2949,14 +3004,25 @@ import { postLesson as localPostLesson } from "./local_api.js";
       // WP14 item 24: a single clear cue -- a completing move never
       // also plays its own plain "move" cue (mirrors renderPlayTask's
       // identical learnerCue choice).
-      const audioDone = await playStaged(body, fromSq, toSq, body.completed ? "success_chime" : "move");
+      const { audioDone } = await playStaged(body, fromSq, toSq, body.completed ? "success_chime" : "move");
+      turnIndex = body.turnIndex;
+      failed = !!body.failed;
+      if (!body.opponentMove && (body.nextDisplayArrows || []).length) {
+        displayArrows = body.nextDisplayArrows;
+        render();
+      }
       window.ChessNotation.renderExplainableText(taskFeedback, body.messageHe || "", content.notationExplanations);
       completed = !!body.completed;
       if (completed) {
         pendingSuccessAudio = audioDone;
         continueBtn.hidden = false;
         showPostSuccessPager(body.postSuccessPager);
-        if (body.bonusDefense) paintBonusDefense(body.bonusDefense);
+      } else if (failed) {
+        // WP24C item 19: the final board stays on screen; only the
+        // manual retry goes on from here.
+        playSound("corrective");
+        resetBtn.textContent = "נסו שוב";
+        setHint(null);
       } else {
         // WP23 item 36: the next turn can itself open behind a reveal
         // gate -- every pre-existing turn transition has none, and
@@ -2966,11 +3032,202 @@ import { postLesson as localPostLesson } from "./local_api.js";
         setInstruction(body.nextInstructionHe || "");
         updateRevealGateUi();
         setHint(body.nextHintHe);
+        stage = body.stage || null;
+        content.turnPager = body.turnPager || null;
+        renderStage();
+      }
+    }
+
+    // --- WP24C: staged turns ------------------------------------------------
+
+    function cancelStageTimer() {
+      if (stageTimer !== null) clearTimeout(stageTimer);
+      stageTimer = null;
+    }
+
+    function stageButton(label, onClick) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-button";
+      window.ChessNotation.renderExplainableText(btn, label, content.notationExplanations);
+      btn.addEventListener("click", onClick);
+      return btn;
+    }
+
+    function choiceRow(options, chosenId, onChoose) {
+      const row = document.createElement("div");
+      row.className = "lesson-options-row";
+      options.forEach(function (opt) {
+        const btn = stageButton(opt.label_he, function () {
+          if (chosenId === null) onChoose(opt.id);
+        });
+        btn.dataset.optionId = opt.id;
+        if (chosenId !== null) {
+          btn.setAttribute("aria-disabled", "true");
+          if (opt.id === chosenId) btn.classList.add("is-selected");
+        }
+        row.appendChild(btn);
+      });
+      return row;
+    }
+
+    function scheduleStage(ms) {
+      stageTimer = setTimeout(function () {
+        stageTimer = null;
+        // Never play on behind an open notation explanation.
+        if (window.ChessNotation.isOpen()) scheduleStage(500);
+        else submitStage({});
+      }, ms);
+    }
+
+    function renderStage() {
+      cancelStageTimer();
+      stageWrap.innerHTML = "";
+      if (!stage || completed || failed) return;
+      if (content.turnPager) {
+        stageWrap.appendChild(buildPostSuccessPager(content.turnPager, content.notationExplanations));
+      }
+      if (stage.kind === "continue") {
+        if (typeof stage.autoMs === "number") {
+          scheduleStage(stage.autoMs);
+        } else {
+          const nextBtn = stageButton(stage.labelHe, function () {
+            submitStage({});
+          });
+          nextBtn.classList.add("guided-stage-next");
+          stageWrap.appendChild(nextBtn);
+        }
+      } else if (stage.kind === "choice") {
+        stageWrap.appendChild(choiceRow(stage.options, stage.chosenMove || null, function (id) {
+          submitStage({ option_id: id });
+        }));
+        if (stage.chosenMove) {
+          if (stage.reasonPromptHe) {
+            const prompt = document.createElement("p");
+            prompt.className = "lesson-prompt";
+            window.ChessNotation.renderExplainableText(prompt, stage.reasonPromptHe, content.notationExplanations);
+            stageWrap.appendChild(prompt);
+          }
+          const reasons = choiceRow(stage.reasons, null, function (id) {
+            submitStage({ option_id: id });
+          });
+          reasons.classList.add("guided-stage-reasons");
+          stageWrap.appendChild(reasons);
+        }
+      }
+    }
+
+    // The server's own content is the one source for what is on screen
+    // after a staged turn -- identical to what a refresh would show.
+    function applyStageContent(next, keepMoveArrow) {
+      fen = next.fen;
+      lastMove = next.lastMove || null;
+      turnIndex = next.turnIndex;
+      completed = !!next.completed;
+      displayArrow = next.displayArrow || null;
+      displayArrows = next.displayArrows || [];
+      revealDiagonal = next.revealDiagonal || null;
+      revealSquareRegion = next.revealSquareRegion || null;
+      targetSquares = next.targetSquares || [];
+      stage = next.stage || null;
+      content.turnPager = next.turnPager || null;
+      render();
+      if (keepMoveArrow && !displayArrows.length && lastMove) {
+        B.drawArrow(built.boardDiv, squares, lastMove.from, lastMove.to);
+      }
+      setInstruction(next.instructionHe || "");
+      setHint(next.hintHe);
+      if (completed) {
+        pendingSuccessAudio = playSoundToEnd("success_chime");
+        continueBtn.hidden = false;
+        showPostSuccessPager(next.postSuccessPager);
+      }
+      renderStage();
+    }
+
+    async function playPlies(plies, gapMs) {
+      displayArrows = [];
+      displayArrow = null;
+      for (const ply of plies) {
+        fen = ply.fen;
+        lastMove = { from: ply.from, to: ply.to };
+        render();
+        B.drawArrow(built.boardDiv, squares, ply.from, ply.to);
+        playSound(pickMoveCue(ply));
+        await wait(gapMs);
+      }
+    }
+
+    async function submitStage(extra) {
+      if (busy || resetting) return;
+      busy = true;
+      cancelStageTimer();
+      try {
+        const result = await postLesson(
+          "/session/" + num + "/lesson/guided/stage",
+          Object.assign({ turn_index: turnIndex, run: currentRun }, extra)
+        );
+        if (resetting || handledStale(result)) return;
+        if (result.status !== 200) {
+          showSaveError(built.panel, "שמירת המהלך נכשלה. נסו שוב.");
+          // An automatic turn falls back to a button the learner can retry.
+          if (stage && stage.kind === "continue") stage = Object.assign({}, stage, { autoMs: null });
+          renderStage();
+          return;
+        }
+        const body = result.json;
+        if (!body.applied) {
+          location.reload();
+          return;
+        }
+        function say(text) {
+          window.ChessNotation.renderExplainableText(taskFeedback, text || "", content.notationExplanations);
+        }
+        if (body.consequence) {
+          stageWrap.innerHTML = "";
+          say("");
+          await playPlies(body.consequence, 750);
+          say(body.messageHe);
+          playSound("corrective");
+          stageWrap.appendChild(stageButton("נסו שוב", function () {
+            say("");
+            applyStageContent(body.content);
+          }));
+          return;
+        }
+        if (body.plies.length) {
+          stageWrap.innerHTML = "";
+          say("");
+          await playPlies(body.plies, 750);
+          if (resetting) return;
+        } else if (body.correct === false) {
+          playSound("corrective");
+        }
+        applyStageContent(body.content, body.plies.length > 0);
+        say(body.messageHe);
+      } finally {
+        busy = false;
+      }
+    }
+
+    async function submitMoveOnce(fromSq, toSq, promotion) {
+      if (busy || resetting) return;
+      busy = true;
+      try {
+        await submitMove(fromSq, toSq, promotion);
+      } finally {
+        busy = false;
       }
     }
 
     function activate(square) {
-      if (completed || locked || revealGateLocked) return;
+      if (completed || failed || locked || busy || resetting || revealGateLocked) return;
+      if (stage) {
+        // The board is frozen on a staged turn, except to answer "which
+        // square" with one click.
+        if (stage.kind === "find") submitStage({ square: square });
+        return;
+      }
       if (square === selected) {
         deselect();
         return;
@@ -2994,12 +3251,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
           const movingPiece = B.parseFenBoard(fen)[from];
           if (movingPiece && movingPiece.type.toUpperCase() === "P") {
             B.openPromotionModal(movingPiece.color, function (code) {
-              submitMove(from, square, code);
+              submitMoveOnce(from, square, code);
             });
             return;
           }
         }
-        submitMove(from, square, null);
+        submitMoveOnce(from, square, null);
       }
     }
 
@@ -3023,6 +3280,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       }
     });
     B.setRovingFocus(squares, focusSquare);
+    renderStage();
 
     if (!viewedSent) {
       viewedSent = true;
@@ -3236,6 +3494,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
     actions.appendChild(resetBtn);
     actions.appendChild(continueBtn);
     built.panel.appendChild(actions);
+    const paintBonusDefense = bonusDefensePainter(built, actions);
+    if (content.bonusDefense) paintBonusDefense(content.bonusDefense);
 
     const squares = B.buildGrid(built.boardDiv, "לוח משחק", orientation);
     boardReady = true;
@@ -3417,6 +3677,20 @@ import { postLesson as localPostLesson } from "./local_api.js";
       return { audioDone: Promise.all([learnerDone, opponentDone]) };
     }
 
+    // WP24C: one submission at a time, held until its whole playback is
+    // on screen -- a double click or a click during the opponent's
+    // delayed reply can neither submit twice nor move the wrong side.
+    let busy = false;
+    async function submitMoveOnce(toSquare, promotion) {
+      if (busy) return;
+      busy = true;
+      try {
+        await submitMove(toSquare, promotion);
+      } finally {
+        busy = false;
+      }
+    }
+
     async function submitMove(toSquare, promotion) {
       const fromSquare = selected;
       const result = await postLesson("/session/" + num + "/lesson/play/move", {
@@ -3502,6 +3776,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         thenFindPending = !!content.thenFindSquare;
         thenFound = false;
         continueBtn.hidden = thenFindPending;
+        if (body.bonusDefense) paintBonusDefense(body.bonusDefense);
         return;
       }
 
@@ -3513,7 +3788,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     async function activate(square) {
       // WP9A item 2: on the preview card, selection still works (below)
       // but `locked` stays true until the final card.
-      if (gameOver || (locked && !previewOnly)) return;
+      if (busy || gameOver || (locked && !previewOnly)) return;
       const boardMap = B.parseFenBoard(fen);
       const turn = B.sideToMove(fen);
       const piece = boardMap[square];
@@ -3537,10 +3812,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
         if (previewOnly) return;
         if (destinations[square].promotion) {
           B.openPromotionModal(turn, function (code) {
-            submitMove(square, code);
+            submitMoveOnce(square, code);
           });
         } else {
-          await submitMove(square, null);
+          await submitMoveOnce(square, null);
         }
         return;
       }

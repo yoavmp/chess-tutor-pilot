@@ -29,6 +29,8 @@ const LESSON_HANDLERS = {
   "guided/reset": runner.guidedReset,
   // WP23 item 36: the unscored "הצגת תשובה" reveal-gate action.
   "guided/reveal": runner.guidedReveal,
+  // WP24C: continue / find / choice stages of a guided_game.
+  "guided/stage": runner.guidedStage,
   // WP24B item C: the unscored "try the other defense" bonus.
   "guided/bonus_start": runner.guidedBonusStart,
   "guided/bonus_move": runner.guidedBonusMove,
