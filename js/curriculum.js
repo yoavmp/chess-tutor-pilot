@@ -1353,8 +1353,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
       }
       // WP22 §G item 1: a plural sibling of the singular reveal above.
       function showFoundRevealDiagonals(diagonals) {
-        (diagonals || []).forEach(function (d) {
-          B.drawArrow(built.boardDiv, domSquares(), d.from, d.to);
+        (diagonals || []).forEach(function (d, idx) {
+          B.drawArrow(built.boardDiv, domSquares(), d.from, d.to, idx > 0);
         });
       }
       // WP24 §G item 1: the rule-of-the-square overlay, same once-found
