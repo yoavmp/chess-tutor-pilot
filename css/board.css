@@ -581,6 +581,17 @@
   width: min(220px, 60%);
 }
 
+/* WP24B item 32: the single_choice "what if the board looked like
+   this" static miniature -- same compact sizing as the comparison's
+   own mini sub-board above, just without a pager. */
+.inline-miniature {
+  margin: 10px 0;
+}
+
+.inline-miniature .aids-board-wrap {
+  width: min(220px, 60%);
+}
+
 .pilot-actions {
   display: flex;
   gap: 12px;
@@ -1042,6 +1053,67 @@
 
 .pager-nav button {
   flex: 1 1 auto;
+}
+
+/* WP24B item 25: the unscored counterfactual pager a guided_game's
+   own final success message can show below itself -- reuses
+   .lesson-pager's border/indicator/nav rules above and
+   .aids-board-wrap's board sizing, just scoped narrower so it never
+   outgrows the lesson panel it sits in. */
+.post-success-pager {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.post-success-pager-board {
+  width: min(220px, 100%);
+  aspect-ratio: 1;
+  margin: 0 auto 10px;
+}
+
+.post-success-pager-board .chess-board {
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  width: 100%;
+  height: 100%;
+}
+
+.post-success-pager-caption {
+  margin: 0 0 10px;
+  font-size: 0.95rem;
+}
+
+/* WP24B item 31: "מהלכים שבוצעו" counter, shown only on the one
+   move-limited free-play exercise that opts in. */
+.own-move-counter {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  color: #4a4944;
+}
+
+/* WP24B item C: the "try the other defense" unscored bonus -- same
+   compact sizing as .inline-miniature/.post-success-pager-board, just
+   with its own interactive board instead of a read-only diagram. */
+.bonus-defense-wrap {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.bonus-defense-prompt {
+  margin: 0 0 10px;
+  font-size: 0.95rem;
+}
+
+.bonus-defense-board.chess-board {
+  width: min(220px, 100%);
+  aspect-ratio: 1;
+  margin: 0 auto 10px;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
 }
 
 .lesson-hint-text {

@@ -6,7 +6,12 @@
 window.ChessNotation = (function () {
   "use strict";
 
-  const COORD_RE = /(O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8](?:=[QRBN])?[+#]?)/g;
+  // WP24B item 17 ("RTL defect"): a pawn capture like "exf4" starts
+  // with a file letter, not a piece letter, so without its own
+  // alternative it fell through to the bare-square branch below,
+  // which only isolates "f4" and leaves "ex" outside the LTR span --
+  // in RTL context that renders as "f4ex" instead of "exf4".
+  const COORD_RE = /(O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8](?:=[QRBN])?[+#]?)/g;
 
   function escapeHtml(text) {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -86,6 +91,54 @@ window.ChessNotation = (function () {
     if (lastTrigger && typeof lastTrigger.focus === "function") lastTrigger.focus();
   }
 
+  // WP24B item 1 ("course-wide notation"): like `wrapLtrTokens`, but a
+  // token present as a key in `explanations` ({san: explanation_he},
+  // the step's own server-computed registry -- see app/notation.py's
+  // `notation_map` in the lab) is marked for activation instead of
+  // merely LTR-wrapped. Returns a plain HTML string (this module never
+  // touches the DOM until `activateTokens` runs), so every existing
+  // `el.innerHTML = wrapLtrTokens(text)` call site becomes
+  // `renderExplainableText(el, text, explanations)` -- one mechanical
+  // substitution, same two-step shape everywhere.
+  function explainableWrapLtrTokens(text, explanations) {
+    const expl = explanations || {};
+    return applyBoldMarkers(escapeHtml(text)).replace(COORD_RE, function (m) {
+      if (Object.prototype.hasOwnProperty.call(expl, m)) {
+        return '<span dir="ltr" class="chess-token-pending" data-token="' + escapeHtml(m) + '">' + m + "</span>";
+      }
+      return '<span dir="ltr">' + m + "</span>";
+    });
+  }
+
+  // Finds every not-yet-activated token `explainableWrapLtrTokens` just
+  // inserted into `container` and wires it up via `attachToken` -- a
+  // token whose text doesn't (or no longer) match a key in
+  // `explanations` (e.g. a stale DOM fragment reused across renders)
+  // is left exactly as `wrapLtrTokens` would have rendered it: inert.
+  function activateTokens(container, explanations, onOpen) {
+    const expl = explanations || {};
+    container.querySelectorAll(".chess-token-pending").forEach(function (el) {
+      const token = el.dataset.token;
+      if (!Object.prototype.hasOwnProperty.call(expl, token)) return;
+      el.classList.remove("chess-token-pending");
+      attachToken(
+        el,
+        function () {
+          return expl[token];
+        },
+        onOpen
+      );
+    });
+  }
+
+  // Convenience wrapper over the two steps above -- the one call site
+  // pattern used throughout curriculum.js wherever rendered text may
+  // contain explainable notation.
+  function renderExplainableText(el, text, explanations, onOpen) {
+    el.innerHTML = explainableWrapLtrTokens(text, explanations);
+    activateTokens(el, explanations, onOpen);
+  }
+
   function attachToken(el, getExplanation, onOpen) {
     el.classList.add("chess-token");
     el.setAttribute("dir", "ltr");
@@ -112,5 +165,14 @@ window.ChessNotation = (function () {
     });
   }
 
-  return { wrapLtrTokens: wrapLtrTokens, attachToken: attachToken, open: open, close: close, isOpen: isOpen };
+  return {
+    wrapLtrTokens: wrapLtrTokens,
+    attachToken: attachToken,
+    explainableWrapLtrTokens: explainableWrapLtrTokens,
+    activateTokens: activateTokens,
+    renderExplainableText: renderExplainableText,
+    open: open,
+    close: close,
+    isOpen: isOpen,
+  };
 })();

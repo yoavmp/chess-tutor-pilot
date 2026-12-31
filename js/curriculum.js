@@ -249,7 +249,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
     boardDiv.className = "chess-board aids-board";
     wrap.appendChild(boardDiv);
     const B = window.ChessTutorBoard;
-    const squares = B.buildGrid(boardDiv, "דיאגרמה לעיון");
+    // WP24B item 38: an explicit per-page override (e.g. Black at the
+    // bottom, matching that page's own live exercise) -- every other
+    // page leaves `page.orientation` unset and keeps the White-at-
+    // bottom default `buildGrid` itself already falls back to.
+    const squares = B.buildGrid(boardDiv, "דיאגרמה לעיון", page.orientation);
     const boardMap = B.parseFenBoard(page.boardFen);
     B.renderPieces(squares, boardMap);
     Object.entries(squares).forEach(function (entry) {
@@ -783,8 +787,22 @@ import { postLesson as localPostLesson } from "./local_api.js";
     bubble.appendChild(speech);
     wrap.appendChild(img);
     wrap.appendChild(bubble);
-    wrap.say = function (text) {
-      speech.innerHTML = text ? window.ChessNotation.wrapLtrTokens(text) : "";
+    wrap.say = function (text, explanations) {
+      // WP7 item 28: every bishop line is server-authored Hebrew prose
+      // that can embed a bare coordinate/SAN token (e.g. "לחצו על e7")
+      // -- isolate each such token in LTR so it doesn't reorder inside
+      // the surrounding RTL sentence, including suffixes like +/#.
+      // WP24B item 1: a token present in the step's own
+      // `notationExplanations` registry (optional second argument)
+      // additionally becomes clickable -- every pre-existing call site
+      // that doesn't pass one keeps today's plain-isolation behavior.
+      if (!text) {
+        speech.innerHTML = "";
+      } else if (explanations) {
+        window.ChessNotation.renderExplainableText(speech, text, explanations);
+      } else {
+        window.ChessNotation.renderExplainableText(speech, text, content.notationExplanations);
+      }
     };
     // WP8B request 5: the bishop's own bubble is the single review
     // message for a scored reflection -- a muted green fill/border when
@@ -857,6 +875,85 @@ import { postLesson as localPostLesson } from "./local_api.js";
       speak = fn;
       render();
     };
+    return wrap;
+  }
+
+  // WP24B item 25: an unscored, read-only board pager shown once a
+  // guided_game's own final success message renders -- walks a
+  // counterfactual alternative line frame by frame (prev/next/replay),
+  // reusing `buildAidsBoard`'s exact same read-only diagram. Pure
+  // client-side state: navigating it never calls the server and never
+  // touches the real (solved) game board this sits below.
+  function buildPostSuccessPager(pagerData, notationExplanations) {
+    const frames = pagerData.frames;
+    let idx = 0;
+
+    const wrap = document.createElement("div");
+    wrap.className = "post-success-pager";
+
+    const indicator = document.createElement("p");
+    indicator.className = "pager-indicator";
+
+    const boardHost = document.createElement("div");
+    boardHost.className = "post-success-pager-board";
+
+    const caption = document.createElement("p");
+    caption.className = "post-success-pager-caption";
+
+    const navRow = document.createElement("div");
+    navRow.className = "pager-nav";
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "secondary-button pager-prev";
+    prevBtn.textContent = "הקודם";
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "secondary-button pager-next";
+    nextBtn.textContent = "הבא";
+    const replayBtn = document.createElement("button");
+    replayBtn.type = "button";
+    replayBtn.className = "secondary-button pager-replay";
+    replayBtn.textContent = "הצגה מההתחלה";
+    navRow.appendChild(prevBtn);
+    navRow.appendChild(nextBtn);
+    navRow.appendChild(replayBtn);
+
+    function renderFrame() {
+      const frame = frames[idx];
+      boardHost.innerHTML = "";
+      boardHost.appendChild(
+        buildAidsBoard({ boardFen: frame.fen, lastMove: frame.lastMove, arrows: frame.arrows })
+      );
+      window.ChessNotation.renderExplainableText(caption, frame.captionHe || "", notationExplanations);
+      indicator.innerHTML =
+        frames.length > 1 ? '<bdi dir="ltr">' + (idx + 1) + "/" + frames.length + "</bdi>" : "";
+      prevBtn.disabled = idx === 0;
+      nextBtn.disabled = idx === frames.length - 1;
+      replayBtn.disabled = idx === 0;
+    }
+
+    prevBtn.addEventListener("click", function () {
+      if (idx > 0) {
+        idx -= 1;
+        renderFrame();
+      }
+    });
+    nextBtn.addEventListener("click", function () {
+      if (idx < frames.length - 1) {
+        idx += 1;
+        renderFrame();
+      }
+    });
+    replayBtn.addEventListener("click", function () {
+      idx = 0;
+      renderFrame();
+    });
+
+    wrap.appendChild(indicator);
+    wrap.appendChild(boardHost);
+    wrap.appendChild(caption);
+    wrap.appendChild(navRow);
+    renderFrame();
     return wrap;
   }
 
@@ -1096,7 +1193,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     taskFeedback.className = "lesson-task-feedback";
     taskFeedback.setAttribute("role", "status");
     taskFeedback.setAttribute("aria-live", "polite");
-    if (alreadyFound) taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.foundMessageHe);
+    if (alreadyFound) window.ChessNotation.renderExplainableText(taskFeedback, content.foundMessageHe, content.notationExplanations);
 
     const actions = lessonActions();
     const continueBtn = primaryButton("המשך לשלב הבא");
@@ -1177,7 +1274,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       hintText = document.createElement("p");
       hintText.className = "lesson-hint-text";
       hintText.hidden = true;
-      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      window.ChessNotation.renderExplainableText(hintText, content.hintHe, content.notationExplanations);
       hintBtn.addEventListener("click", function () {
         hintRevealed = true;
         hintText.hidden = false;
@@ -1218,7 +1315,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
     });
     pager.setSpeak(function (text) {
-      built.bishop.say(text);
+      built.bishop.say(text, content.notationExplanations);
     });
 
     // WP8B request 7: directly beneath the bishop's speech, throughout
@@ -1275,7 +1372,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
             showSaveError(built.panel, "שמירת הניסיון נכשלה. נסו שוב.");
             return;
           }
-          taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he);
+          window.ChessNotation.renderExplainableText(taskFeedback, result.json.message_he, content.notationExplanations);
           if (result.json.correct && !alreadyFound) {
             alreadyFound = true;
             updateContinueVisibility();
@@ -1443,7 +1540,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
     });
     pager.setSpeak(function (text) {
-      built.bishop.say(text);
+      built.bishop.say(text, content.notationExplanations);
     });
     // WP9A item 10: see renderIntro's identical comment.
     built.panel.insertBefore(pager, built.bishop);
@@ -1460,7 +1557,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const hintText = document.createElement("p");
     hintText.className = "lesson-hint-text";
     hintText.hidden = true;
-    hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe || "");
+    window.ChessNotation.renderExplainableText(hintText, content.hintHe || "", content.notationExplanations);
     hintBtn.addEventListener("click", function () {
       hintText.hidden = false;
       hintBtn.disabled = true;
@@ -1536,7 +1633,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         playSound(action.cue || "corrective");
       }
       if (action.type === "wrong_task") {
-        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(action.message_he || "");
+        window.ChessNotation.renderExplainableText(taskFeedback, action.message_he || "", content.notationExplanations);
         playSound(action.cue || "corrective");
       }
     });
@@ -1554,7 +1651,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       lastMove: content.lastMove,
       orientation: orientation,
     }).lock();
-    built.bishop.say(content.promptHe);
+    built.bishop.say(content.promptHe, content.notationExplanations);
     // WP23 item 7: an unscored context ring (e.g. "that's the queen
     // we're asking about"), shown unconditionally -- not an answer, so
     // never gated.
@@ -1570,7 +1667,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     content.options.forEach(function (opt) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.innerHTML = window.ChessNotation.wrapLtrTokens(opt.label_he);
+      window.ChessNotation.renderExplainableText(btn, opt.label_he, content.notationExplanations);
       btn.addEventListener("click", function () {
         chosen = opt.id;
         Array.from(optionsDiv.children).forEach(function (b) {
@@ -1610,7 +1707,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       lastMove: content.lastMove,
       orientation: orientation,
     }).lock();
-    built.bishop.say(content.promptHe);
+    built.bishop.say(content.promptHe, content.notationExplanations);
     // WP23 item 7: see renderPredict's identical comment.
     if (content.circleSquare) {
       const shim = {};
@@ -1630,7 +1727,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       content.chosenTargetLabel !== undefined && content.chosenTargetLabel !== null
         ? content.chosenTargetLabel
         : content.chosenTarget;
-    targetSpan.innerHTML = window.ChessNotation.wrapLtrTokens(String(chosenLabel));
+    window.ChessNotation.renderExplainableText(targetSpan, String(chosenLabel), content.notationExplanations);
     chosenNote.appendChild(targetSpan);
     built.panel.appendChild(chosenNote);
 
@@ -1640,7 +1737,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     content.options.forEach(function (opt) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.innerHTML = window.ChessNotation.wrapLtrTokens(opt.text_he);
+      window.ChessNotation.renderExplainableText(btn, opt.text_he, content.notationExplanations);
       btn.addEventListener("click", function () {
         chosen = opt.id;
         Array.from(optionsDiv.children).forEach(function (b) {
@@ -1681,7 +1778,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     // WP8B request 5: render and announce the review once, in the
     // bishop's own speech bubble -- no separate, duplicate feedback box.
-    built.bishop.say(content.feedbackHe);
+    built.bishop.say(content.feedbackHe, content.notationExplanations);
     built.bishop.setTone(content.predictCorrect && content.explainCorrect ? "correct" : "neutral");
 
     let justSubmittedFeedback = false;
@@ -1780,7 +1877,15 @@ import { postLesson as localPostLesson } from "./local_api.js";
         const step = content.revealMoveSequence[idx];
         const boardMap = window.ChessTutorBoard.parseFenBoard(step.fen);
         window.ChessTutorBoard.renderPieces(seqSquares, boardMap);
-        seqNote.textContent = "המהלך: " + step.san;
+        // WP24B item 1: this caption's own SAN token is clickable too
+        // (the brief's own named Chapter 2 "consecutive miniature
+        // captions" regression) -- the step's server-computed
+        // `explanationHe` (see curriculum_runner.js's
+        // `revealMoveSequence`), not the page-level
+        // `content.notationExplanations` registry, since a second,
+        // later sequence step can reuse the same SAN under a
+        // different explanation (e.g. a different capturer).
+        window.ChessNotation.renderExplainableText(seqNote, "המהלך: " + step.san, { [step.san]: step.explanationHe });
         // WP23 item 7: "clear it when captured" -- the first ply of
         // the main line already *is* the capture, so paging to or past
         // it (idx 0+) drops the ring for good.
@@ -1816,7 +1921,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
           if (showingAlt) {
             const alt = content.revealMoveAltBranch[0];
             window.ChessTutorBoard.renderPieces(seqSquares, window.ChessTutorBoard.parseFenBoard(alt.fen));
-            seqNote.textContent = "המהלך: " + alt.san;
+            window.ChessNotation.renderExplainableText(seqNote, "המהלך: " + alt.san, { [alt.san]: alt.explanationHe });
             altBtn.textContent = "חזרו ל-" + content.revealMoveSequence[0].san;
           } else {
             renderSeqStep(lastSeqIdx);
@@ -1938,7 +2043,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
     });
     pager.setSpeak(function (text) {
-      built.bishop.say(text);
+      built.bishop.say(text, content.notationExplanations);
     });
     built.panel.insertBefore(pager, built.bishop);
 
@@ -1950,7 +2055,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const hintText = document.createElement("p");
       hintText.className = "lesson-hint-text";
       hintText.hidden = true;
-      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      window.ChessNotation.renderExplainableText(hintText, content.hintHe, content.notationExplanations);
       hintBtn.addEventListener("click", function () {
         hintText.hidden = false;
         hintBtn.disabled = true;
@@ -2101,7 +2206,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
     });
     pager.setSpeak(function (text) {
-      built.bishop.say(text);
+      built.bishop.say(text, content.notationExplanations);
     });
     built.panel.insertBefore(pager, built.bishop);
 
@@ -2113,7 +2218,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const hintText = document.createElement("p");
       hintText.className = "lesson-hint-text";
       hintText.hidden = true;
-      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      window.ChessNotation.renderExplainableText(hintText, content.hintHe, content.notationExplanations);
       hintBtn.addEventListener("click", function () {
         hintText.hidden = false;
         hintBtn.disabled = true;
@@ -2127,7 +2232,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     feedback.setAttribute("role", "status");
     feedback.setAttribute("aria-live", "polite");
     if (completed && content.successMessageHe) {
-      feedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.successMessageHe);
+      window.ChessNotation.renderExplainableText(feedback, content.successMessageHe, content.notationExplanations);
     }
     built.panel.appendChild(feedback);
 
@@ -2151,7 +2256,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         showSaveError(built.panel, "השליחה נכשלה. נסו שוב.");
         return;
       }
-      feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
+      window.ChessNotation.renderExplainableText(feedback, result.json.message_he || "", content.notationExplanations);
       if (result.json.completed) {
         completed = true;
         playSound("success_chime");
@@ -2184,7 +2289,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
           // deferred-grading policy) still gets its own message, but
           // never the corrective sound -- "no correctness cues...
           // during selection."
-          feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
+          window.ChessNotation.renderExplainableText(feedback, result.json.message_he || "", content.notationExplanations);
           if (!content.deferredGrading) playSound("corrective");
           return;
         }
@@ -2251,7 +2356,21 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
     // WP14 items 12-13: the question lives in the bishop bubble,
     // shown on first paint -- not a separate prompt paragraph.
-    built.bishop.say(content.promptHe);
+    built.bishop.say(content.promptHe, content.notationExplanations);
+
+    // WP24B item 32: a small, read-only "what if the board looked like
+    // this instead" diagram below the bubble -- the main board above
+    // (the real exercise position) stays exactly as it is; this is a
+    // second, independent, static diagram, always shown (never gated
+    // on `answered`, unlike every other field here).
+    if (content.miniatureBoardFen) {
+      const miniWrap = document.createElement("div");
+      miniWrap.className = "inline-miniature";
+      miniWrap.appendChild(
+        buildAidsBoard({ boardFen: content.miniatureBoardFen, lastMove: content.miniatureLastMove })
+      );
+      built.panel.appendChild(miniWrap);
+    }
 
     const feedback = document.createElement("p");
     feedback.className = "lesson-task-feedback";
@@ -2262,7 +2381,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     let chosenOptionId = content.chosenOptionId || null;
     let acceptedOptionId = content.acceptedOptionId || null;
     if (answered && content.feedbackHe) {
-      feedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.feedbackHe);
+      window.ChessNotation.renderExplainableText(feedback, content.feedbackHe, content.notationExplanations);
     }
 
     let viewedSent = !!content.viewed;
@@ -2304,7 +2423,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
           chosenOptionId = opt.id;
           acceptedOptionId = result.json.accepted_option_id || acceptedOptionId;
           btn.classList.add("is-selected");
-          feedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.feedback_he || "");
+          window.ChessNotation.renderExplainableText(feedback, result.json.feedback_he || "", content.notationExplanations);
           playSound(result.json.cue || (result.json.correct ? "success_chime" : "corrective"));
           markButtons();
           // WP23 item 1: swap to the actual resulting board the instant
@@ -2382,7 +2501,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // bishop bubble -- no separate "under-bubble" paragraph duplicating
     // the identical text.
     function setInstruction(text, skipPrefix) {
-      built.bishop.say((skipPrefix ? "" : tryYourselfPrefix) + (text || ""));
+      built.bishop.say((skipPrefix ? "" : tryYourselfPrefix) + (text || ""), content.notationExplanations);
     }
     // WP14 item 4: bold throughout, including this dynamically
     // populated instruction.
@@ -2441,7 +2560,11 @@ import { postLesson as localPostLesson } from "./local_api.js";
       hintBtn.disabled = true;
     });
     function setHint(text) {
-      hintText.innerHTML = text ? window.ChessNotation.wrapLtrTokens(text) : "";
+      if (text) {
+        window.ChessNotation.renderExplainableText(hintText, text, content.notationExplanations);
+      } else {
+        hintText.innerHTML = "";
+      }
       hintBtn.hidden = !text || !content.hintUnlocked;
       hintText.hidden = true;
       hintBtn.disabled = false;
@@ -2455,6 +2578,173 @@ import { postLesson as localPostLesson } from "./local_api.js";
     taskFeedback.setAttribute("role", "status");
     taskFeedback.setAttribute("aria-live", "polite");
     built.panel.appendChild(taskFeedback);
+
+    // WP24B item 35: a wrong-task message's own small, static reminder
+    // diagram -- rebuilt (or cleared) on every submission, so it never
+    // survives into a later turn or a different wrong attempt ("never
+    // duplicate or leak miniatures across steps").
+    const wrongTaskMiniatureWrap = document.createElement("div");
+    wrongTaskMiniatureWrap.className = "inline-miniature";
+    built.panel.appendChild(wrongTaskMiniatureWrap);
+    function showWrongTaskMiniature(boardFen, lastMoveField) {
+      wrongTaskMiniatureWrap.innerHTML = "";
+      if (!boardFen) return;
+      wrongTaskMiniatureWrap.appendChild(buildAidsBoard({ boardFen: boardFen, lastMove: lastMoveField }));
+    }
+
+    // WP24B item 25: the counterfactual pager lives right under the
+    // final success message, never inside the real board -- built
+    // once, the first time a pager is actually available (live
+    // completion or a resumed already-completed attempt).
+    let postSuccessPagerBuilt = false;
+    function showPostSuccessPager(pagerData) {
+      if (!pagerData || postSuccessPagerBuilt) return;
+      postSuccessPagerBuilt = true;
+      built.panel.appendChild(buildPostSuccessPager(pagerData, content.notationExplanations));
+    }
+    if (completed && content.postSuccessPager) showPostSuccessPager(content.postSuccessPager);
+
+    // WP24B item C: an unscored "try the other defense" bonus -- the
+    // offer/board/solved views all share one wrap, repainted in place
+    // as the bonus state advances. Never touches `completed`/score
+    // above; this is purely additive.
+    let bonusDefenseEl = null;
+    function paintBonusDefense(bonusContent) {
+      if (!bonusDefenseEl) {
+        bonusDefenseEl = document.createElement("div");
+        bonusDefenseEl.className = "bonus-defense-wrap";
+        built.panel.appendChild(bonusDefenseEl);
+      }
+      bonusDefenseEl.innerHTML = "";
+      const prompt = document.createElement("p");
+      prompt.className = "bonus-defense-prompt";
+      window.ChessNotation.renderExplainableText(
+        prompt,
+        bonusContent.started ? bonusContent.instructionHe : bonusContent.promptHe,
+        content.notationExplanations
+      );
+      bonusDefenseEl.appendChild(prompt);
+
+      if (!bonusContent.started) {
+        const startBtn = document.createElement("button");
+        startBtn.type = "button";
+        startBtn.className = "secondary-button";
+        startBtn.textContent = "נסו את ההגנה השנייה";
+        startBtn.addEventListener("click", async function () {
+          startBtn.disabled = true;
+          const result = await postLesson("/session/" + num + "/lesson/guided/bonus_start", {});
+          if (handledStale(result)) return;
+          if (result.status !== 200 || !result.json.applied) {
+            startBtn.disabled = false;
+            return;
+          }
+          paintBonusDefense({
+            promptHe: bonusContent.promptHe, instructionHe: bonusContent.instructionHe,
+            started: true, fen: result.json.fen, lastMove: result.json.lastMove, done: false,
+          });
+        });
+        bonusDefenseEl.appendChild(startBtn);
+        return;
+      }
+
+      if (bonusContent.done) {
+        bonusDefenseEl.appendChild(
+          buildAidsBoard({ boardFen: bonusContent.fen, lastMove: bonusContent.lastMove, orientation: orientation })
+        );
+        return;
+      }
+
+      // One interactive move, no reply/hints/targets -- the bonus
+      // task is always exactly one ply (find the mate right now).
+      const boardWrap = document.createElement("div");
+      boardWrap.className = "chess-board bonus-defense-board";
+      bonusDefenseEl.appendChild(boardWrap);
+      const bonusSquares = B.buildGrid(boardWrap, "לוח הגנה שנייה", orientation);
+      let bonusFen = bonusContent.fen;
+      let bonusSelected = null;
+      let bonusDone = false;
+      const bonusFeedback = document.createElement("p");
+      bonusFeedback.className = "lesson-task-feedback";
+      bonusFeedback.setAttribute("role", "status");
+      bonusFeedback.setAttribute("aria-live", "polite");
+
+      function bonusRender() {
+        B.renderPieces(bonusSquares, B.parseFenBoard(bonusFen));
+        Object.values(bonusSquares).forEach(function (btn) {
+          btn.querySelectorAll(".cue").forEach(function (c) {
+            c.remove();
+          });
+          btn.classList.remove("is-selected");
+        });
+        if (bonusContent.lastMove) {
+          const fromBtn = B.squareButton(bonusSquares, bonusContent.lastMove.from);
+          const toBtn = B.squareButton(bonusSquares, bonusContent.lastMove.to);
+          if (fromBtn) B.addCue(fromBtn, "cue-lastmove");
+          if (toBtn) B.addCue(toBtn, "cue-lastmove");
+        }
+      }
+      bonusRender();
+
+      function bonusDeselect() {
+        if (bonusSelected) B.squareButton(bonusSquares, bonusSelected).classList.remove("is-selected");
+        bonusSelected = null;
+      }
+
+      async function submitBonusMove(fromSq, toSq) {
+        const result = await postLesson("/session/" + num + "/lesson/guided/bonus_move", { from: fromSq, to: toSq });
+        if (handledStale(result)) return;
+        if (result.status === 409 && result.json && result.json.legal === false) {
+          bonusFeedback.textContent = "זה לא מהלך חוקי כאן -- נסו שוב.";
+          playSound("corrective");
+          return;
+        }
+        if (result.status !== 200) {
+          showSaveError(bonusDefenseEl, "שמירת המהלך נכשלה. נסו שוב.");
+          return;
+        }
+        const body = result.json;
+        if (body.wrongTask) {
+          window.ChessNotation.renderExplainableText(bonusFeedback, body.message_he || "", content.notationExplanations);
+          playSound("corrective");
+          bonusFen = body.fen;
+          bonusRender();
+          return;
+        }
+        bonusFen = body.fen;
+        bonusContent.lastMove = { from: fromSq, to: toSq };
+        bonusDone = true;
+        bonusRender();
+        playSound("success_chime");
+        window.ChessNotation.renderExplainableText(bonusFeedback, body.message_he || "", content.notationExplanations);
+      }
+
+      boardWrap.addEventListener("click", function (event) {
+        if (bonusDone) return;
+        const btn = event.target.closest(".square");
+        if (!btn) return;
+        const square = btn.dataset.square;
+        if (square === bonusSelected) {
+          bonusDeselect();
+          return;
+        }
+        const piece = B.parseFenBoard(bonusFen)[square];
+        const turn = B.sideToMove(bonusFen);
+        if (piece && piece.color === turn) {
+          if (bonusSelected) B.squareButton(bonusSquares, bonusSelected).classList.remove("is-selected");
+          bonusSelected = square;
+          B.squareButton(bonusSquares, bonusSelected).classList.add("is-selected");
+          return;
+        }
+        if (bonusSelected) {
+          const from = bonusSelected;
+          bonusDeselect();
+          submitBonusMove(from, square);
+        }
+      });
+
+      bonusDefenseEl.appendChild(bonusFeedback);
+    }
+    if (content.bonusDefense) paintBonusDefense(content.bonusDefense);
 
     const actions = lessonActions();
     const resetBtn = document.createElement("button");
@@ -2493,6 +2783,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
     // WP14 items 21-23/30: visibly mark the current turn's exercise
     // targets (e.g. c4/b5) -- cleared the instant the move is applied.
     let targetSquares = content.targetSquares || [];
+    // WP24B item 14: a static arrow shown for as long as the current
+    // turn names one -- cleared automatically once a later turn's own
+    // entry doesn't (see curriculum_runner.py's identical field).
+    let displayArrow = content.displayArrow || null;
     // WP14 item 24: true only during the teaching pause between the
     // learner's own move and the opponent's staged reply.
     let locked = false;
@@ -2526,7 +2820,10 @@ import { postLesson as localPostLesson } from "./local_api.js";
       if (revealSquareRegion) {
         B.drawSquareRegion(built.boardDiv, squares, revealSquareRegion.from, revealSquareRegion.to);
       }
-      if (revealDiagonal) B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to);
+      if (displayArrow) B.drawArrow(built.boardDiv, squares, displayArrow.from, displayArrow.to);
+      if (revealDiagonal) {
+        B.drawArrow(built.boardDiv, squares, revealDiagonal.from, revealDiagonal.to, !!displayArrow);
+      }
     }
     render();
     // WP23 item 36: see the reveal-gate button's own comment above --
@@ -2591,6 +2888,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       fen = body.fen;
       lastMove = { from: body.opponentMove.from, to: body.opponentMove.to };
       targetSquares = body.nextTargetSquares || [];
+      displayArrow = body.nextDisplayArrow || null;
       // WP19 #17: "Clear the obsolete arrow toward f6" -- a move can
       // name the one reveal arrow that survives the reply, replacing
       // the generic opponent-move arrow every other guided_game step
@@ -2632,19 +2930,33 @@ import { postLesson as localPostLesson } from "./local_api.js";
       }
       const body = result.json;
       if (body.wrongTask) {
-        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        window.ChessNotation.renderExplainableText(taskFeedback, body.message_he || "", content.notationExplanations);
+        showWrongTaskMiniature(body.wrongTaskMiniatureBoardFen, body.wrongTaskMiniatureLastMove);
         playSound("corrective");
         fen = body.fen;
         render();
         return;
       }
-      if (!body.opponentMove) targetSquares = body.nextTargetSquares || [];
+      showWrongTaskMiniature(null);
+      // WP14 item 24: when there is no opponent reply (e.g. the guided
+      // opening's own final castling turn), targetSquares still needs
+      // updating for the next turn even with no pause to stage it
+      // after -- playStaged only updates it itself on the reply branch.
+      if (!body.opponentMove) {
+        targetSquares = body.nextTargetSquares || [];
+        displayArrow = body.nextDisplayArrow || null;
+      }
+      // WP14 item 24: a single clear cue -- a completing move never
+      // also plays its own plain "move" cue (mirrors renderPlayTask's
+      // identical learnerCue choice).
       const audioDone = await playStaged(body, fromSq, toSq, body.completed ? "success_chime" : "move");
-      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.messageHe || "");
+      window.ChessNotation.renderExplainableText(taskFeedback, body.messageHe || "", content.notationExplanations);
       completed = !!body.completed;
       if (completed) {
         pendingSuccessAudio = audioDone;
         continueBtn.hidden = false;
+        showPostSuccessPager(body.postSuccessPager);
+        if (body.bonusDefense) paintBonusDefense(body.bonusDefense);
       } else {
         // WP23 item 36: the next turn can itself open behind a reveal
         // gate -- every pre-existing turn transition has none, and
@@ -2722,7 +3034,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
     const wrap = document.createElement("div");
     wrap.className = "lesson-done";
     const bishop = buildBishopGuide();
-    bishop.say(content.messageHe);
+    bishop.say(content.messageHe, content.notationExplanations);
     wrap.appendChild(bishop);
 
     const actions = lessonActions();
@@ -2829,7 +3141,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       },
     });
     pager.setSpeak(function (text) {
-      built.bishop.say(text);
+      built.bishop.say(text, content.notationExplanations);
     });
     // WP9A item 10: see renderIntro's identical comment.
     built.panel.insertBefore(pager, built.bishop);
@@ -2845,7 +3157,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const hintText = document.createElement("p");
       hintText.className = "lesson-hint-text";
       hintText.hidden = true;
-      hintText.innerHTML = window.ChessNotation.wrapLtrTokens(content.hintHe);
+      window.ChessNotation.renderExplainableText(hintText, content.hintHe, content.notationExplanations);
       hintBtn.addEventListener("click", function () {
         hintText.hidden = false;
         hintBtn.disabled = true;
@@ -2854,14 +3166,35 @@ import { postLesson as localPostLesson } from "./local_api.js";
       built.panel.appendChild(hintText);
     }
 
+    // WP24B item 31: "מהלכים שבוצעו", starting at 0 -- only shown for
+    // a step that actually opts into the move-limited free-play
+    // mechanism (`maxWhiteMoves` set); every other play_task step
+    // leaves this null and shows nothing. Updated only from a live
+    // move's own `ownMoveCount` (never from a hint, reload, or replay
+    // -- a reload/resume already reads the persisted count via
+    // `content.ownMoveCount` once, here, and a replay's own fresh
+    // bootstrap after /lesson/play/reset starts this whole render over
+    // at 0, since the server itself clears the counter on reset).
+    let ownMoveCounterEl = null;
+    if (content.maxWhiteMoves) {
+      ownMoveCounterEl = document.createElement("p");
+      ownMoveCounterEl.className = "own-move-counter";
+      built.panel.appendChild(ownMoveCounterEl);
+    }
+    function setOwnMoveCount(n) {
+      if (!ownMoveCounterEl) return;
+      ownMoveCounterEl.innerHTML = 'מהלכים שבוצעו: <bdi dir="ltr">' + n + "</bdi>";
+    }
+    setOwnMoveCount(content.ownMoveCount || 0);
+
     const taskFeedback = document.createElement("p");
     taskFeedback.className = "lesson-task-feedback";
     taskFeedback.setAttribute("role", "status");
     taskFeedback.setAttribute("aria-live", "polite");
     if (terminal && content.terminalMessageHe) {
-      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.terminalMessageHe);
+      window.ChessNotation.renderExplainableText(taskFeedback, content.terminalMessageHe, content.notationExplanations);
     } else if (content.completed && content.successMessageHe) {
-      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(content.successMessageHe);
+      window.ChessNotation.renderExplainableText(taskFeedback, content.successMessageHe, content.notationExplanations);
     }
     built.panel.appendChild(taskFeedback);
 
@@ -3026,7 +3359,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const result = await postLesson("/session/" + num + "/lesson/find", { square: square });
       if (handledStale(result)) return;
       if (result.status !== 200) return;
-      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(result.json.message_he || "");
+      window.ChessNotation.renderExplainableText(taskFeedback, result.json.message_he || "", content.notationExplanations);
       if (result.json.correct) {
         thenFound = true;
         const btn = B.squareButton(squares, square);
@@ -3112,10 +3445,12 @@ import { postLesson as localPostLesson } from "./local_api.js";
       const body = result.json;
 
       if (body.wrongTask) {
-        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        window.ChessNotation.renderExplainableText(taskFeedback, body.message_he || "", content.notationExplanations);
         playSound("corrective");
         return;
       }
+
+      setOwnMoveCount(body.ownMoveCount || 0);
 
       if (body.terminal) {
         locked = true;
@@ -3135,7 +3470,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
         gameOver = true;
         terminal = body.terminal;
         resetBtn.textContent = "נסו שוב";
-        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.message_he || "");
+        window.ChessNotation.renderExplainableText(taskFeedback, body.message_he || "", content.notationExplanations);
         content.terminalArrow = body.terminalArrow || null;
         drawTerminalArrow();
         playSound("corrective");
@@ -3151,7 +3486,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
       if (body.completed) {
         gameOver = true;
-        taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(body.successMessageHe || "");
+        window.ChessNotation.renderExplainableText(taskFeedback, body.successMessageHe || "", content.notationExplanations);
         content.revealDiagonal = body.revealDiagonal || null;
         content.revealDiagonals = body.revealDiagonals || null;
         content.revealCircle = body.revealCircle || null;
@@ -3172,7 +3507,7 @@ import { postLesson as localPostLesson } from "./local_api.js";
 
       let msg = "שיחקתם " + body.san + ".";
       if (body.opponentMove) msg += " היריב שיחק " + body.opponentMove.san + ".";
-      taskFeedback.innerHTML = window.ChessNotation.wrapLtrTokens(msg);
+      window.ChessNotation.renderExplainableText(taskFeedback, msg, content.notationExplanations);
     }
 
     async function activate(square) {

@@ -341,6 +341,126 @@ export function forcedMateLine(fen, maxWhiteMoves) {
   return solve(fen, maxWhiteMoves);
 }
 
+// WP24B item 31 ("free play" mate-in-two): the side to move in `fen`
+// (always Black in this app's own usage) defends against a genuine
+// forcedMateLine search rather than cooperating with it. Mirrors
+// chooseLocalReply's own determinism (plain chess.js move order, never
+// randomized), but prefers whichever legal reply does *not* walk into
+// a forced mate within maxWhiteMoves of White's own moves (an
+// "escape" -- capturing an undefended queen also ends up here, since
+// the resulting position has no forced mate at all); only once every
+// legal reply loses by that same measure does it fall back to the
+// first one in that fixed order. Mirrors app/chess_engine.py's
+// `best_mate_search_defense` exactly. Throws IllegalMoveError if the
+// side to move has no legal reply at all (the caller must check for
+// checkmate/stalemate itself first).
+export function bestMateSearchDefense(fen, maxWhiteMoves) {
+  const chess = board(fen);
+  const moves = chess.moves({ verbose: true });
+  if (moves.length === 0) {
+    throw new IllegalMoveError("no legal move available for the side to move");
+  }
+  let chosen = moves[0];
+  for (const mv of moves) {
+    const next = board(fen);
+    next.move({ from: mv.from, to: mv.to, promotion: mv.promotion || undefined });
+    const escapes = forcedMateLine(next.fen(), maxWhiteMoves) === null;
+    if (escapes) {
+      chosen = mv;
+      break;
+    }
+  }
+  return [chosen.from, chosen.to, chosen.promotion || null];
+}
+
+// WP24B item B (final practice 7/8, the king-vs-pawn race): the one
+// unambiguous "keep racing" move for the side whose only real try is
+// pushing its lone passed pawn -- promotes to a queen the moment it
+// reaches the back rank. Null if that color has no pawn left
+// (captured, or already promoted) or the pawn has nowhere to go.
+// Mirrors app/chess_engine.py's `deterministic_pawn_push` exactly.
+export function deterministicPawnPush(fen, pawnColor) {
+  const chess = board(fen);
+  const color = pawnColor === "white" ? "w" : "b";
+  let pawnSquare = null;
+  for (const sq of ALL_SQUARES_LIST) {
+    const piece = chess.get(sq);
+    if (piece && piece.type === "p" && piece.color === color) {
+      pawnSquare = sq;
+      break;
+    }
+  }
+  if (pawnSquare === null) return null;
+  const pushes = chess.moves({ square: pawnSquare, verbose: true });
+  if (!pushes.length) return null;
+  const chosen = pushes.find((m) => m.promotion === "q") || pushes[0];
+  return { from: chosen.from, to: chosen.to, promotion: chosen.promotion === "q" ? "q" : null };
+}
+
+// WP24B item B: from this exact position, can the side with the lone
+// king (kingColor) still force at least a draw against the other
+// side's sole passed pawn -- by capturing it, or capturing the queen
+// the instant it promotes -- given the pawn's side always pushes it
+// forward (deterministicPawnPush above, never a second,
+// independently-moving piece)? A small forward search over the king's
+// own legal moves at every ply (chess.js's own legality, not a
+// hand-derived "square of the pawn" formula), used to grade *any*
+// king move a learner tries against "does this still preserve the
+// draw." Mirrors app/chess_engine.py's `king_can_still_catch_pawn`
+// exactly.
+export function kingCanStillCatchPawn(fen, kingColor = "white") {
+  const kingColorChess = kingColor === "white" ? "w" : "b";
+  const pawnColorLabel = kingColor === "white" ? "black" : "white";
+  const pawnColorChess = kingColorChess === "w" ? "b" : "w";
+  const seen = new Set();
+  const stack = [fen];
+  while (stack.length) {
+    const curFen = stack.pop();
+    if (seen.has(curFen)) continue;
+    seen.add(curFen);
+    const chess = board(curFen);
+    if (chess.turn() === kingColorChess) {
+      const kingSq = kingSquare(curFen, kingColor);
+      const moves = chess.moves({ square: kingSq, verbose: true });
+      for (const move of moves) {
+        if (move.isCapture() || move.isEnPassant()) return true;
+        const next = board(curFen);
+        next.move({ from: move.from, to: move.to, promotion: move.promotion || undefined });
+        stack.push(next.fen());
+      }
+    } else {
+      let pawnSquare = null;
+      for (const sq of ALL_SQUARES_LIST) {
+        const piece = chess.get(sq);
+        if (piece && piece.type === "p" && piece.color === pawnColorChess) {
+          pawnSquare = sq;
+          break;
+        }
+      }
+      if (pawnSquare !== null) {
+        const push = deterministicPawnPush(curFen, pawnColorLabel);
+        if (push === null) return true; // genuinely stuck/blocked -- not a race loss.
+        const next = board(curFen);
+        next.move({ from: push.from, to: push.to, promotion: push.promotion || undefined });
+        stack.push(next.fen());
+      } else {
+        let hasQueen = false;
+        for (const sq of ALL_SQUARES_LIST) {
+          const piece = chess.get(sq);
+          if (piece && piece.type === "q" && piece.color === pawnColorChess) {
+            hasQueen = true;
+            break;
+          }
+        }
+        if (!hasQueen) return true; // bare kings -- an outright draw.
+        // else: an unchallenged queen already escaped capture on an
+        // earlier move -- a dead end, not a success; nothing to push.
+      }
+    }
+  }
+  return false;
+}
+
 export function applyMove(fen, fromSquare, toSquare, promotion = null) {
   const chess = board(fen);
 

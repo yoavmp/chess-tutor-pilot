@@ -29,6 +29,9 @@ const LESSON_HANDLERS = {
   "guided/reset": runner.guidedReset,
   // WP23 item 36: the unscored "הצגת תשובה" reveal-gate action.
   "guided/reveal": runner.guidedReveal,
+  // WP24B item C: the unscored "try the other defense" bonus.
+  "guided/bonus_start": runner.guidedBonusStart,
+  "guided/bonus_move": runner.guidedBonusMove,
   "single_choice/submit": runner.singleChoiceSubmit,
   // WP22: the new multi_select kind's own two routes.
   "multiselect/toggle": runner.multiselectToggle,

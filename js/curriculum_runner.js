@@ -261,6 +261,27 @@ function castlingArrows(config) {
   return [{ from: unmirrorSquare(kingMove.from), to: unmirrorSquare(kingMove.to) }];
 }
 
+// WP24B item 25: a guided_game move's own `post_success_pager`
+// (authored in curriculum_data.js in the same snake_case as every
+// other step field) rendered into the camelCase shape every other
+// structured payload this module sends already uses -- `from`/`to`
+// inside `arrows`/`lastMove` have no underscore to convert, so only
+// each frame's own two renamed keys need touching. Mirrors
+// app/curriculum_runner.py's `_camelize_pager` exactly.
+function camelizePager(pager) {
+  if (!pager) return null;
+  return {
+    frames: pager.frames.map(function (frame) {
+      return {
+        fen: frame.fen,
+        lastMove: frame.last_move || null,
+        arrows: frame.arrows,
+        captionHe: frame.caption_he || "",
+      };
+    }),
+  };
+}
+
 // WP18: "allow inspecting the two captures in sequence" -- applies
 // each of `moves` in turn starting from `fen`, mirrors
 // app/curriculum_runner.py's `_reveal_move_sequence` exactly.
@@ -357,6 +378,7 @@ function multiSelectWrongClickMessageHe(config, gradingFen, square) {
 function terminalMessageHe(config, terminal, fen, piece, square, attacker = null, fromSquare = null) {
   if (terminal === "stalemate") return config.stalemate_message_he;
   if (terminal === "queen_lost") return config.queen_lost_message_he;
+  if (terminal === "max_white_moves_reached") return config.max_white_moves_message_he;
   if (terminal === "no_mate") {
     // WP22 §A item 5: a move-specific override (e.g. Qxe5+, whose
     // resulting king has zero legal escape squares) takes priority
@@ -542,13 +564,54 @@ function aidContent(aidId) {
       const source = cur.STEPS[page.source_step];
       let boardFen, lastMove;
       if (source.kind === "guided_game") {
-        // WP19 #17: the fork-creation moment -- right after the first
-        // turn's own move, before the opponent's reply -- mirrors
-        // app/curriculum_runner.py's identical guided_game branch.
-        const firstAccept = source.turns[0].accept[0];
-        const result = ce.applyMove(source.fen, firstAccept.from, firstAccept.to);
-        boardFen = result.fen;
-        lastMove = { from: firstAccept.from, to: firstAccept.to };
+        if (page.apply_moves != null) {
+          // WP24B item 41: an explicit move list (real line or a
+          // labeled contrasting one), applied in order from the source
+          // step's own starting `fen` -- still only ever
+          // `ce.applyMove`, never a second hand-copied FEN. Mirrors
+          // app/curriculum_runner.py's identical branch exactly.
+          let fenCursor = source.fen;
+          lastMove = null;
+          for (const mv of page.apply_moves) {
+            const result = ce.applyMove(fenCursor, mv.from, mv.to, mv.promotion || null);
+            fenCursor = result.fen;
+            lastMove = { from: mv.from, to: mv.to };
+          }
+          boardFen = fenCursor;
+        } else if (page.show_start) {
+          // WP24B item 40: the raw starting position, no move applied
+          // at all -- paired with show_result below for a "before/
+          // after" sequence comparison.
+          boardFen = source.fen;
+          lastMove = null;
+        } else if (page.show_result) {
+          // WP24B item 40: every turn's own first accept move (plus
+          // its reply, if any), applied in full -- the fully completed
+          // position, not just the first turn's own move.
+          let fenCursor = source.fen;
+          lastMove = null;
+          for (const turn of source.turns) {
+            const mv = turn.accept[0];
+            let result = ce.applyMove(fenCursor, mv.from, mv.to);
+            fenCursor = result.fen;
+            lastMove = { from: mv.from, to: mv.to };
+            const reply = mv.reply || turn.reply;
+            if (reply) {
+              result = ce.applyMove(fenCursor, reply.from, reply.to, reply.promotion || null);
+              fenCursor = result.fen;
+              lastMove = { from: reply.from, to: reply.to };
+            }
+          }
+          boardFen = fenCursor;
+        } else {
+          // WP19 #17: the fork-creation moment -- right after the first
+          // turn's own move, before the opponent's reply -- mirrors
+          // app/curriculum_runner.py's identical guided_game branch.
+          const firstAccept = source.turns[0].accept[0];
+          const result = ce.applyMove(source.fen, firstAccept.from, firstAccept.to);
+          boardFen = result.fen;
+          lastMove = { from: firstAccept.from, to: firstAccept.to };
+        }
       } else if (source.kind === "play_task") {
         if (page.show_result) {
           const move = source.accept.moves[0];
@@ -573,13 +636,32 @@ function aidContent(aidId) {
         boardFen = source.board_fen;
         lastMove = source.last_move || null;
       }
+      // WP24B items 39/40: one further forced move applied *on top of*
+      // the source step's own resolved position (never a second
+      // hand-copied FEN) -- e.g. "the forced recapture" frame a
+      // forcing-move aid shows after the check itself, which no single
+      // real step's own board already is.
+      if (page.then_move) {
+        const mv = page.then_move;
+        const result = ce.applyMove(boardFen, mv.from, mv.to, mv.promotion || null);
+        boardFen = result.fen;
+        lastMove = { from: mv.from, to: mv.to };
+      }
       if (aid.derive_arrows === "castle") {
         // WP19 #8: canonical White-at-bottom position, no last-move
         // highlight -- mirrors app/curriculum_runner.py exactly.
         boardFen = unmirrorFen(boardFen);
         lastMove = null;
       }
-      const entry = { boardFen, lastMove, nameHe: page.name_he, bulletsHe: page.bullets_he || null };
+      const entry = {
+        boardFen, lastMove, nameHe: page.name_he, bulletsHe: page.bullets_he || null,
+        // WP24B item 38: an explicit, opt-in override so a page can
+        // match its own live exercise's board orientation (e.g. Black
+        // at the bottom) instead of the buildAidsBoard default --
+        // absent (undefined, meaning "white," the pre-existing
+        // default) for every other page, unaffected.
+        orientation: page.orientation_override,
+      };
       if (aid.derive_arrows === "castle") {
         entry.arrows = castlingArrows(source);
       }
@@ -1079,8 +1161,16 @@ export function buildBootstrap() {
     const playState = phase.play || seedPhaseState(step).play;
     const completed = Boolean(playState.completed);
     const terminal = playState.terminal || null;
+    // WP24B item A: once the one sanctioned experiment is behind us and
+    // we're no longer looking at its own frozen demonstration,
+    // explicitly ask for the real, graded defense instead of repeating
+    // the original "try something unrelated first" cue.
+    let cardsHe = config.cards_he;
+    if (config.experimental_first_try && playState.experiment_done && !terminal) {
+      cardsHe = config.cards_he_after_experiment || cardsHe;
+    }
     payload.content = {
-      cardsHe: config.cards_he,
+      cardsHe,
       hintHe: config.hint_he,
       fen: playState.fen,
       completed,
@@ -1090,8 +1180,11 @@ export function buildBootstrap() {
       successMessageHe: completed ? playState.success_message_he || config.success_message_he : null,
       // WP12 #2: see app/curriculum_runner.py's identical field.
       revealDiagonal: completed ? config.reveal_diagonal || null : null,
-      // WP18 item 5: see app/curriculum_runner.py's identical plural field.
-      revealDiagonals: completed ? config.reveal_diagonals || null : null,
+      // WP24B item 7: prefer a persisted per-move override (two
+      // alternative solution squares, each uncovering a different
+      // arrival-square arrow) over the step-level default -- mirrors
+      // successMessageHe's identical preference above.
+      revealDiagonals: completed ? playState.reveal_diagonals || config.reveal_diagonals || null : null,
       // WP23 item 6: a red target ring (e.g. the now-exposed queen),
       // shown alongside revealDiagonal(s) once completed.
       revealCircle: completed ? config.reveal_circle || null : null,
@@ -1135,6 +1228,9 @@ export function buildBootstrap() {
       // app/curriculum_runner.py's identical comment exactly.
       cardBoardFens: config.card_board_fens || null,
       cardLastMoves: config.card_last_moves || null,
+      // WP24B item 31: see playMove's identical field.
+      ownMoveCount: playState.own_moves || 0,
+      maxWhiteMoves: config.max_white_moves,
     };
   } else if (kind === "piece_inspector") {
     const required = config.required_squares || [];
@@ -1184,6 +1280,11 @@ export function buildBootstrap() {
       // answered convention.
       answeredBoardFen: answered ? config.answered_board_fen || null : null,
       answeredLastMove: answered ? config.answered_last_move || null : null,
+      // WP24B item 32: a second, static, read-only diagram shown below
+      // the bubble regardless of `answered` -- the main board above
+      // stays the real exercise position throughout.
+      miniatureBoardFen: config.miniature_board_fen || null,
+      miniatureLastMove: config.miniature_last_move || null,
     };
   } else if (kind === "multi_select") {
     // WP22 §D/§E: mirrors app/curriculum_runner.py's identically-named
@@ -1259,6 +1360,10 @@ export function buildBootstrap() {
       instructionHe,
       // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
       targetSquares: currentTurn ? currentTurn.target_squares || null : null,
+      // WP24B item 14: a static arrow shown for as long as the current
+      // turn names one -- cleared the moment a later turn's own entry
+      // simply doesn't set it, exactly like targetSquares above.
+      displayArrow: currentTurn ? currentTurn.display_arrow || null : null,
       lastMove: game.last_move || null,
       // WP19 #17: the one fork-reveal arrow still relevant to the
       // current turn -- persisted on `game` so a reload between turns
@@ -1278,6 +1383,19 @@ export function buildBootstrap() {
       // unrevealed "הצגת תשובה" -- locks the board client-side until
       // it is clicked.
       revealGate,
+      // WP24B item 25: an unscored board pager shown once the whole
+      // guided_game is solved, walking back through a hypothetical
+      // alternative line -- never re-applied to game.fen itself, which
+      // stays the real solved position. Persisted on `game` so a
+      // reload after completion still shows it; null for every step
+      // without one.
+      postSuccessPager: camelizePager(game.post_success_pager),
+      // WP24B item C: an unscored "try the other defense" offer, shown
+      // only once the real task above is already complete -- see
+      // guidedBonusStart/guidedBonusMove. null for every guided_game
+      // step without a bonus_defense.
+      bonusDefense:
+        config.bonus_defense && game.completed ? bonusDefensePayload(config, phase) : null,
     };
   } else if (kind === "done") {
     payload.content = {
@@ -1287,6 +1405,20 @@ export function buildBootstrap() {
       // לתרגול" instead of the generic default.
       continueLabelHe: config.continue_label_he || null,
     };
+  }
+
+  // WP24B item 1: a step's own registry of {san: explanation_he} for
+  // every notation token its own text mentions, computed once
+  // server-side (in generate_pilot_content.py's lab-side transcription,
+  // never hand-typed) -- see app/notation.py's `notation_map`. Injected
+  // generically here (the one place every kind's own `content` dict
+  // converges) rather than duplicated into all ~11 kind-specific blocks
+  // above. A step with no registry of its own (every pre-WP24B step)
+  // gets an empty dict, which curriculum.js's notation renderer already
+  // treats as "no token on this page is clickable" -- a no-op, not an
+  // error.
+  if (payload.content && typeof payload.content === "object") {
+    payload.content.notationExplanations = config.notation_explanations || {};
   }
 
   return payload;
@@ -1480,6 +1612,16 @@ export function findSquare({ square }) {
     messageHe = thenFind ? config.then_found_message_he : config.found_message_he;
   } else if (thenFind) {
     messageHe = config.then_wrong_message_he || "";
+  } else if (
+    occupant && !findFile &&
+    (config.wrong_click_message_he_by_square || {})[square] !== undefined
+  ) {
+    // WP24B items 2/11: an exact-square override (e.g. "that is the
+    // king we're looking the attacker *of*," "that is White's own
+    // queen") takes priority over the generic per-piece describer
+    // below -- scoped to whichever one step actually sets it; every
+    // other find_square task is unaffected.
+    messageHe = config.wrong_click_message_he_by_square[square];
   } else if (occupant && !hasNoWrongClickCatalog && !findFile) {
     messageHe = describeWrongClick(occupant.type, occupant.color);
   } else {
@@ -1678,6 +1820,13 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
   let matePatternKind = null; // WP18 item 6: see the "checkmate" branch below.
   let terminalMessageDirect = null; // WP22 §F item 2: see the "prevent_mate" branch below.
   let terminalConsequenceSequence = null; // WP22 §F item 2: see the "prevent_mate" branch below.
+  // WP24B item 31: "מהלכים שבוצעו" -- counts only the learner's own
+  // completed legal moves on this run (never an opponent reply, an
+  // illegal destination, a wrong-task rejection, a hint, a reload, or a
+  // replay, since none of those reach this line). Every other
+  // play_task step simply never reads this field back.
+  const ownMoveCount = (playState.own_moves || 0) + 1;
+  let isExperimentalTry = false; // WP24B item A: see the "prevent_mate_retry" branch below.
 
   if (accept.type === "checkmate") {
     if (result.checkmate) {
@@ -1690,8 +1839,21 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       }
     } else if (result.stalemate) {
       terminalReason = "stalemate";
+      // WP24B item 31: "after White's second unsuccessful move, the
+      // need for a third ends the attempt at 2" -- checked before any
+      // opponent reply, since reaching the move limit without mate
+      // ends the whole attempt right here, with no further reply to
+      // compute.
+    } else if (config.max_white_moves && ownMoveCount >= config.max_white_moves) {
+      terminalReason = "max_white_moves_reached";
     } else if (config.opponent_reply) {
-      const [oppFrom, oppTo, oppPromo] = ce.chooseLocalReply(newFen);
+      // WP24B item 31: a genuine adversarial search (never
+      // cooperative) in place of the generic local reply, only for a
+      // step that opts in.
+      const [oppFrom, oppTo, oppPromo] =
+        config.opponent_reply_mode === "mate_search_defense"
+          ? ce.bestMateSearchDefense(newFen, config.mate_search_max_white_moves || 1)
+          : ce.chooseLocalReply(newFen);
       const oppResult = ce.applyMove(newFen, oppFrom, oppTo, oppPromo);
       newFen = oppResult.fen;
       opponentMove = {
@@ -1973,6 +2135,14 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       terminalReason = "prevent_mate_retry";
       terminalMessageDirect = accept.fallback_message_he || "";
       terminalConsequenceSequence = revealMoveSequence(newFen, mateLine);
+      // WP24B item A: a step that opts in (STEP_D17_DEFEND) explicitly
+      // invites one unscored "try something unrelated first"
+      // experiment before the real, graded defense -- the very first
+      // failed attempt this run (whatever move it actually was) is
+      // that sanctioned experiment, never a counted mistake.
+      if (config.experimental_first_try && !playState.experiment_done) {
+        isExperimentalTry = true;
+      }
     }
   } else {
     completed = true;
@@ -2043,6 +2213,16 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
         // consequence instead of just the frozen final board.
         terminal_message_direct: terminalMessageDirect,
         terminal_consequence_sequence: terminalConsequenceSequence,
+        // WP24B item A: persists forever once set -- the sanctioned
+        // experiment is a one-time allowance per attempt, not per run.
+        experiment_done: playState.experiment_done || isExperimentalTry,
+        // WP24B item A: scoped to *this* terminal only (never carried
+        // forward by a reset, unlike experiment_done above) -- the one
+        // thing playReset checks to decide whether this specific reset
+        // is the free one.
+        terminal_was_experimental: isExperimentalTry,
+        // WP24B item 31.
+        own_moves: ownMoveCount,
       },
       run,
     };
@@ -2050,6 +2230,11 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     return ok({
       applied: true,
       terminal: terminalReason,
+      // WP24B item 31.
+      ownMoveCount,
+      // WP24B item A: True only for the one sanctioned experimental
+      // try this attempt ever gets.
+      experimental: isExperimentalTry,
       message_he:
         terminalMessageDirect !== null
           ? terminalMessageDirect
@@ -2095,14 +2280,23 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
       (config.mate_pattern_success_message_he || {})[matePatternKind] ||
       config.success_message_he
     : null;
+  // WP24B item 7: the equivalent per-move override for the reveal
+  // arrow(s) -- see successMessageHe's identical preference order
+  // above.
+  const revealDiagonalsResult = completed
+    ? (matchedMove && matchedMove.reveal_diagonals) || config.reveal_diagonals || null
+    : null;
   state.phase = {
     ...state.phase,
     play: {
       fen: newFen, completed, last_move: lastMove, success_message_he: successMessageHe,
+      reveal_diagonals: revealDiagonalsResult,
       attempted: true,
       // WP23 item 32: a *different* task completing (or re-completing
       // on a retry) always starts its own then-find sub-stage fresh.
       then_found: false,
+      // WP24B item 31.
+      own_moves: ownMoveCount,
     },
     run,
   };
@@ -2117,14 +2311,16 @@ export function playMove({ from: fromSq, to: toSq, promotion }) {
     capture: result.capture,
     check: result.check,
     completed,
+    // WP24B item 31.
+    ownMoveCount,
     opponentMove,
     pauseMs,
     checkmate: Boolean(result.checkmate),
     successMessageHe,
     // WP12 #2: see build_bootstrap's identical field.
     revealDiagonal: completed ? config.reveal_diagonal || null : null,
-    // WP18 item 5: see build_bootstrap's identical plural field.
-    revealDiagonals: completed ? config.reveal_diagonals || null : null,
+    // WP24B item 7: see the computation above.
+    revealDiagonals: revealDiagonalsResult,
     // WP23 item 6: see build_bootstrap's identical field.
     revealCircle: completed ? config.reveal_circle || null : null,
     // WP14 items 15-16: see build_bootstrap's identical field.
@@ -2152,6 +2348,15 @@ export function playReset({ from_run: fromRun }) {
 
   const newRun = currentRun + 1;
   const newFen = seededPlayFen(config);
+  // WP24B item A: the reset immediately following the one sanctioned,
+  // unscored experiment must not itself unlock the hint -- every other
+  // reset (including every one after a genuine scored miss) keeps
+  // unlocking it exactly as before.
+  const isExperimentalReset = Boolean(
+    config.experimental_first_try &&
+      playState.terminal === "prevent_mate_retry" &&
+      playState.terminal_was_experimental
+  );
   // WP8A request 2: re-derive the seeded last-move tint (if any) the
   // same way a fresh entry would, so a reset en passant demo still
   // shows the preceding double push.
@@ -2166,9 +2371,12 @@ export function playReset({ from_run: fromRun }) {
       // very button that exercises it.
       attempted: true,
       then_found: false,
+      // WP24B item A: carried forward across the reset so a later real
+      // miss is never mistaken for a second free experiment.
+      experiment_done: playState.experiment_done || false,
     },
     run: newRun,
-    hint_unlocked: true,
+    hint_unlocked: isExperimentalReset ? Boolean(state.phase.hint_unlocked) : true,
   };
   saveState();
   return ok({ applied: true, run: newRun, fen: newFen });
@@ -2408,6 +2616,94 @@ export function singleChoiceSubmit({ option_id: optionId }) {
   });
 }
 
+// WP24B item B: grades *any* legal king move against "does this still
+// preserve the draw" (ce.kingCanStillCatchPawn) instead of one fixed
+// accepted square per ply -- null for an illegal move or one that
+// leaves the race unwinnable, exactly like a scripted turn's own "no
+// candidate matched" case. A move that captures the enemy pawn/queen
+// outright always qualifies with no further search (and no reply --
+// the race is over); otherwise the resulting reply is the opponent's
+// own one real try (ce.deterministicPawnPush, never a second,
+// independently-moving piece). Mirrors app/curriculum_runner.py's
+// `_match_king_race_move` exactly.
+function matchKingRaceMove(fen, fromSq, toSq, dynamicConfig) {
+  const kingColor = dynamicConfig.king_color || "white";
+  let result;
+  try {
+    result = ce.applyMove(fen, fromSq, toSq);
+  } catch {
+    return null;
+  }
+  if (result.capture) return { from: fromSq, to: toSq };
+  if (!ce.kingCanStillCatchPawn(result.fen, kingColor)) return null;
+  const pawnColor = kingColor === "white" ? "black" : "white";
+  return { from: fromSq, to: toSq, reply: ce.deterministicPawnPush(result.fen, pawnColor) };
+}
+
+// WP24B item C (final practice 8/8): accepts *any* legal move that
+// delivers checkmate right now -- "accept equivalent mates," e.g. both
+// …Qg2# (after White's Kh1) and …Qf2# (after White's Kf1) from the
+// exact same learner-facing instruction, instead of one fixed accepted
+// square naming only whichever reply the step happened to script.
+// Mirrors app/curriculum_runner.py's `_match_immediate_mate_move`
+// exactly.
+function matchImmediateMateMove(fen, fromSq, toSq) {
+  let result;
+  try {
+    result = ce.applyMove(fen, fromSq, toSq);
+  } catch {
+    return null;
+  }
+  if (!result.checkmate) return null;
+  return { from: fromSq, to: toSq };
+}
+
+const DYNAMIC_ACCEPT_MATCHERS = {
+  king_race_square: (fen, fromSq, toSq, cfg) => matchKingRaceMove(fen, fromSq, toSq, cfg),
+  immediate_mate: (fen, fromSq, toSq) => matchImmediateMateMove(fen, fromSq, toSq),
+};
+
+// WP24B item C: the position right after White's *other* real reply at
+// the named branching turn -- replayed from this step's own
+// `fen`/`turns` (every earlier turn's own single accepted move, then
+// the branching turn's own move, then `bonus_defense.reply`), never a
+// second, hand-copied FEN. Mirrors app/curriculum_runner.py's
+// `_bonus_defense_fen` exactly.
+function bonusDefenseFen(config) {
+  const bonus = config.bonus_defense;
+  const branchIndex = bonus.branch_turn_index;
+  let curFen = config.fen;
+  for (const turn of config.turns.slice(0, branchIndex)) {
+    const mv = turn.accept[0];
+    curFen = ce.applyMove(curFen, mv.from, mv.to).fen;
+    const reply = mv.reply || turn.reply;
+    if (reply) curFen = ce.applyMove(curFen, reply.from, reply.to, reply.promotion || null).fen;
+  }
+  const branchMove = config.turns[branchIndex].accept[0];
+  curFen = ce.applyMove(curFen, branchMove.from, branchMove.to).fen;
+  const bonusReply = bonus.reply;
+  curFen = ce.applyMove(curFen, bonusReply.from, bonusReply.to, bonusReply.promotion || null).fen;
+  return curFen;
+}
+
+// WP24B item C: the bonus board's own content -- not started (just the
+// offer), in progress (its own live fen), or already solved, entirely
+// independent of phase.guided's own real completion/score, which this
+// never touches. Mirrors app/curriculum_runner.py's
+// `_bonus_defense_payload` exactly.
+function bonusDefensePayload(config, phase) {
+  const bonus = config.bonus_defense;
+  const bonusState = phase.guided_bonus;
+  return {
+    promptHe: bonus.prompt_he,
+    instructionHe: bonus.instruction_he,
+    started: bonusState !== undefined && bonusState !== null,
+    fen: (bonusState || {}).fen || null,
+    lastMove: (bonusState || {}).last_move || null,
+    done: Boolean((bonusState || {}).done),
+  };
+}
+
 // WP13: one accepted move of the four-move guided opening -- see
 // app/curriculum_runner.py's `guided_move` docstring for why this
 // isn't just another `play_task` accept type (a turn can accept more
@@ -2441,16 +2737,41 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   const candidates = turn.accept.filter(
     (m) => branch === null || !("branches" in m) || m.branches.includes(branch)
   );
-  const accepted = candidates.find((m) => m.from === fromSq && m.to === toSq);
+  let accepted = candidates.find((m) => m.from === fromSq && m.to === toSq);
+  // WP24B item B (final practice 7/8): a turn can replace the literal
+  // from/to lookup above with dynamic grading -- synthesizes an
+  // "accepted" dict in the exact same shape a scripted entry already
+  // has (from/to/reply) whenever the submitted move is legal *and*
+  // still preserves the race, so every line below (opponent reply,
+  // persistence, response) runs completely unchanged for every other
+  // kind of turn.
+  if (!accepted && turn.accept_dynamic) {
+    const dynamicConfig = turn.accept_dynamic;
+    accepted = DYNAMIC_ACCEPT_MATCHERS[dynamicConfig.type](fen, fromSq, toSq, dynamicConfig);
+  }
   if (!accepted) {
     try {
       ce.applyMove(fen, fromSq, toSq, promotion || null);
     } catch (exc) {
       return { status: 409, json: { legal: false, error: String(exc.message || exc) } };
     }
+    // WP24B item 19: a specific wrong move within the same turn (e.g.
+    // a premature capture) can carry its own feedback, distinct from
+    // the turn's generic message.
+    const byMove = turn.wrong_task_message_he_by_move || {};
+    const wrongTaskMessageHe =
+      byMove[fromSq + toSq] || turn.wrong_task_message_he || config.wrong_task_message_he || "";
     return ok({
       applied: false, wrongTask: true,
-      message_he: turn.wrong_task_message_he || config.wrong_task_message_he || "", fen,
+      message_he: wrongTaskMessageHe, fen,
+      // WP24B item 35: a wrong-task message can point back to an
+      // earlier, already-taught position (e.g. "the two-move
+      // smothered-mate setup you already saw") as a small, static,
+      // read-only reminder diagram -- transient, like the message
+      // itself, never persisted (a reload simply shows no miniature,
+      // exactly like it shows no wrong-task message).
+      wrongTaskMiniatureBoardFen: turn.wrong_task_miniature_board_fen || null,
+      wrongTaskMiniatureLastMove: turn.wrong_task_miniature_last_move || null,
     });
   }
 
@@ -2490,6 +2811,10 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
   // app/curriculum_runner.py's identical field pair exactly.
   const revealSquareRegion = accepted.reveal_square_region || null;
   const replyKeepSquareRegion = accepted.reply_keep_square_region || null;
+  // WP24B item 25: only meaningful once the game is actually finished
+  // by this very move -- see build_bootstrap's identical
+  // postSuccessPager.
+  const postSuccessPager = finished ? accepted.post_success_pager || null : null;
 
   const lastMove = opponentMove || { from: fromSq, to: toSq };
   // WP23 item 36: a matched entry's own `branch` tag (turn 0 only, in
@@ -2501,6 +2826,7 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     fen: newFen, turn_index: newTurnIndex, completed: finished, last_move: lastMove,
     reveal_diagonal: replyKeepDiagonal,
     reveal_square_region: replyKeepSquareRegion,
+    post_success_pager: postSuccessPager,
     branch: newBranch,
     // WP23 item 36: the next turn's own reveal gate (if any) starts
     // closed again -- carried forward as already-revealed only if the
@@ -2534,13 +2860,81 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     nextHintHe: newTurnIndex < hints.length ? hints[newTurnIndex] : null,
     // WP14 items 21-23/30: see app/curriculum_runner.py's identical field.
     nextTargetSquares: nextTurn ? nextTurn.target_squares || null : null,
+    // WP24B item 14: see build_bootstrap's identical field.
+    nextDisplayArrow: nextTurn ? nextTurn.display_arrow || null : null,
     pauseMs: opponentMove ? 750 : null,
     // WP19 #17.
     revealDiagonals,
     replyKeepDiagonal,
     revealSquareRegion,
     replyKeepSquareRegion,
+    // WP24B item 25.
+    postSuccessPager: camelizePager(postSuccessPager),
+    // WP24B item C: see build_bootstrap's identical field -- the live
+    // completion needs this too, since a finished guided_game updates
+    // in place rather than reloading the page.
+    bonusDefense:
+      finished && config.bonus_defense ? bonusDefensePayload(config, state.phase) : null,
   });
+}
+
+// WP24B item C: the "try the other defense" click -- seeds the bonus
+// board at the branching position with White's *other* real reply
+// already played (bonusDefenseFen), entirely independent of
+// phase.guided's own already-recorded completion/score. Only reachable
+// once the real task is actually complete. Mirrors
+// app/curriculum_runner.py's `guided_bonus_start` route exactly.
+export function guidedBonusStart() {
+  const step = state.step;
+  const config = cur.STEPS[step];
+  const bonus = config ? config.bonus_defense : null;
+  if (!config || config.kind !== "guided_game" || !bonus) return ok({ applied: false, step });
+
+  const game = state.phase.guided || {};
+  if (!game.completed) return ok({ applied: false, step });
+
+  const bonusFen = bonusDefenseFen(config);
+  const bonusState = { fen: bonusFen, last_move: bonus.reply, done: false };
+  state.phase = { ...state.phase, guided_bonus: bonusState };
+  saveState();
+  return ok({ applied: true, fen: bonusFen, lastMove: bonus.reply });
+}
+
+// WP24B item C: one move on the bonus board -- accepts any legal move
+// that delivers checkmate right now ("accept equivalent mates," same
+// as the real task's own final turn), and otherwise behaves exactly
+// like any other wrong-task/illegal response. Never marks
+// phase.guided's own completion/score. Mirrors
+// app/curriculum_runner.py's `guided_bonus_move` route exactly.
+export function guidedBonusMove({ from: fromSq, to: toSq, promotion }) {
+  if (!fromSq || !toSq) return bad("from and to are required");
+  const step = state.step;
+  const config = cur.STEPS[step];
+  const bonus = config ? config.bonus_defense : null;
+  if (!config || config.kind !== "guided_game" || !bonus) return ok({ applied: false, step });
+
+  const bonusState = state.phase.guided_bonus;
+  if (!bonusState || bonusState.done) return ok({ applied: false, step });
+  const fen = bonusState.fen;
+
+  let result;
+  try {
+    result = ce.applyMove(fen, fromSq, toSq, promotion || null);
+  } catch (exc) {
+    return { status: 409, json: { legal: false, error: String(exc.message || exc) } };
+  }
+
+  if (!result.checkmate) {
+    return ok({ applied: false, wrongTask: true, message_he: bonus.instruction_he, fen });
+  }
+
+  const lastMove = { from: fromSq, to: toSq };
+  state.phase = {
+    ...state.phase,
+    guided_bonus: { fen: result.fen, last_move: lastMove, done: true },
+  };
+  saveState();
+  return ok({ applied: true, completed: true, fen: result.fen, san: result.san, message_he: bonus.success_message_he });
 }
 
 export function guidedReset({ from_run: fromRun }) {
@@ -2719,7 +3113,12 @@ export function testerJump({ step, chapter }) {
   // re-inits fresh either way, so leaving `cur` pointed at the new
   // chapter here is never a stale/transient concern.
   if (chapter && chapter !== activeChapter) {
-    if (chapter !== "chapter1" && chapter !== "chapter2" && chapter !== "chapter3") return bad("unknown chapter");
+    // WP24B item 4: this whitelist was never extended when Chapter 4
+    // shipped (WP24) -- `init()` itself (and every other chapter
+    // registry below) already fully supports "chapter4"; only this
+    // guard silently rejected it, so a tester-menu jump into Chapter 4
+    // always failed while still navigating this far successfully.
+    if (!["chapter1", "chapter2", "chapter3", "chapter4"].includes(chapter)) return bad("unknown chapter");
     init(allCurriculumData, chapter);
   }
   if (typeof step !== "string" || !cur.STEP_ORDER.includes(step)) {
