@@ -2310,11 +2310,14 @@ import { postLesson as localPostLesson } from "./local_api.js";
       return cardIdx === content.cardsHe.length - 1;
     }
     let hintBtn = null;
+    // WP24D item 2: an opened hint that starts with its own "רמז:" takes
+    // the button's place, so the word is on screen once.
+    let hintNamesItself = false;
     let submitBtn = null;
     function updateGateVisibility() {
       const onLast = isOnLastCard();
       if (submitBtn) submitBtn.hidden = completed || !onLast;
-      if (hintBtn) hintBtn.hidden = !onLast;
+      if (hintBtn) hintBtn.hidden = !onLast || hintNamesItself;
     }
 
     function redrawSelection() {
@@ -2332,8 +2335,9 @@ import { postLesson as localPostLesson } from "./local_api.js";
           fen = content.revealFen;
           B.renderPieces(squares, B.parseFenBoard(fen));
         }
-        (content.revealDiagonals || []).forEach(function (d) {
-          B.drawArrow(built.boardDiv, squares, d.from, d.to);
+        // WP24D item 1: one arrow per selected square, all at once.
+        (content.revealDiagonals || []).forEach(function (d, i) {
+          B.drawArrow(built.boardDiv, squares, d.from, d.to, i > 0);
         });
       } else if (content.displayArrow) {
         B.drawArrow(built.boardDiv, squares, content.displayArrow.from, content.displayArrow.to);
@@ -2373,6 +2377,8 @@ import { postLesson as localPostLesson } from "./local_api.js";
       hintBtn.addEventListener("click", function () {
         hintText.hidden = false;
         hintBtn.disabled = true;
+        hintNamesItself = content.hintHe.startsWith("רמז:");
+        updateGateVisibility();
       });
       built.panel.appendChild(hintBtn);
       built.panel.appendChild(hintText);

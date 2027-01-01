@@ -195,6 +195,10 @@ function phaseMatchesConfig(step, phase) {
   const config = cur.STEPS[step];
   if (!config || !phase) return true;
   if (config.kind === "play_task" && !phase.play) return !("guided" in phase);
+  if (config.kind === "multi_select") {
+    const seedFen = (phase.multi || {}).seed_fen;
+    return !seedFen || seedFen === config.fen;
+  }
   if (config.kind === "guided_game") {
     if (!phase.guided) return !("play" in phase);
     if (config.state_version) return phase.guided.state_version === config.state_version;
@@ -2772,6 +2776,17 @@ function matchPositionTableMove(fen, fromSq, toSq, dynamicConfig) {
   return entries.find((m) => m.from === fromSq && m.to === toSq) || null;
 }
 
+// WP24D item 10: what a refused move is worth as chess, kept apart from
+// the task verdict. Mirrors app/curriculum_runner.py's
+// `_position_table_refusal`.
+function positionTableRefusal(fen, fromSq, toSq, dynamicConfig) {
+  if (!dynamicConfig || !dynamicConfig.detours) return null;
+  if ((dynamicConfig.detours[fen.split(" ")[0]] || []).includes(fromSq + toSq)) {
+    return { evaluation: "winning_detour", messageHe: dynamicConfig.detour_message_he };
+  }
+  return { evaluation: "win_lost", messageHe: dynamicConfig.tempo_loss_message_he };
+}
+
 // WP24B item C (final practice 8/8): accepts *any* legal move that
 // delivers checkmate right now -- "accept equivalent mates," e.g. both
 // …Qg2# (after White's Kh1) and …Qf2# (after White's Kf1) from the
@@ -3008,8 +3023,9 @@ export function guidedMove({ from: fromSq, to: toSq, promotion }) {
     // a premature capture) can carry its own feedback, distinct from
     // the turn's generic message.
     const byMove = turn.wrong_task_message_he_by_move || {};
+    const refusal = positionTableRefusal(fen, fromSq, toSq, turn.accept_dynamic);
     const wrongTaskMessageHe =
-      byMove[fromSq + toSq] || (turn.wrong_task_message_he_by_branch || {})[branch] ||
+      byMove[fromSq + toSq] || (refusal && refusal.messageHe) || (turn.wrong_task_message_he_by_branch || {})[branch] ||
       turn.wrong_task_message_he || config.wrong_task_message_he || "";
     return ok({
       applied: false, wrongTask: true,
